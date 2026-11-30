@@ -34,6 +34,7 @@
 #include <type_traits>
 
 #include "engine/engine.h"
+#include "engine/automap.h"
 #include "messaging/client/selection_messages.h"
 #include "messaging/messaging.h"
 #include "selection/selection_manager.h"
@@ -90,6 +91,10 @@ struct PlayScreen;
 namespace missing_resolution
 {
 struct MissingResolutionScreen;
+}
+namespace automap
+{
+struct AutomapScreen;
 }
 namespace other_screens
 {
@@ -189,6 +194,14 @@ struct SCXTEditor : sst::jucegui::components::WindowPanel,
     bool hasMissingSamples{false};
     void showMissingResolutionScreen();
 
+    std::unique_ptr<automap::AutomapScreen> automapScreen;
+    // the overlay opens when the sources it asked for arrive
+    bool automapRequested{false};
+    void requestAutomap();
+    // loads them into a new group first
+    void requestAutomapForSamples(const std::vector<std::string> &paths);
+    void onAutomapSources(const std::vector<engine::automap::Source> &s);
+
     // up from the host's state load until serial has finished that same load
     std::unique_ptr<other_screens::HostLoadScreen> hostLoadScreen;
     uint64_t hostLoadGeneration{0};
@@ -232,6 +245,9 @@ struct SCXTEditor : sst::jucegui::components::WindowPanel,
 
     float zoomFactor{1.f};
     void setZoomFactor(float zoomFactor); // 1.0 == 100%
+    // 0 standard, 1 large; stored as a user default
+    void setMenuSize(int menuSize);
+    static float menuScaleFor(int menuSize);
     std::function<void(float)> onZoomChanged{nullptr};
     // the scale the host set with clap gui set_scale
     std::function<double()> getHostGuiScale{nullptr};
