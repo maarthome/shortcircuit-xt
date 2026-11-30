@@ -250,11 +250,6 @@ struct Bridge::Impl
     std::string macroSnap, sentMacroNames;
     // the .scp part 1 came from or was last saved to (also kept in browser.txt as part=)
     std::string partFile, sentPartFile{"\x01"};
-    // pi-Stomp file browser: the listing of curDir ("U.." first, then D<folder>, F<file>), a cursor
-    std::vector<std::string> hwEntries;
-    int hwCursor{0}, hwGroups{0};
-    float hwLoadedSeen{-1};
-    std::string sentHwView{"\x01"};
     bool partFileChecked{false};
     // a part save in progress
     std::string savePath;
@@ -1212,60 +1207,6 @@ struct Bridge::Impl
         }
     }
 
-    std::string hwViewText()
-    {
-        const int rows = 8, n = (int)hwEntries.size();
-        int top = std::max(0, std::min(hwCursor - 3, n - rows));
-        std::string dir = curDir.size() > 30 ? curDir.substr(curDir.size() - 30) : curDir;
-        std::string t = std::to_string(loadMode) + "|" + std::to_string(hwGroups) + "|" + dir + "|" +
-                        std::to_string(hwCursor) + "|" + std::to_string(n) + "|" + std::to_string(top);
-        for (int i = top; i < std::min(n, top + rows); ++i)
-        {
-            auto e = hwEntries[i];
-            t += "|" + (e.size() > 37 ? e.substr(0, 37) : e);
-        }
-        return t;
-    }
-
-    void sendHwView(bool all)
-    {
-        if (hwEntries.empty())
-            hwBuild(curDir);
-        if (all || (float)loadedCounter != hwLoadedSeen)
-        {
-            hwLoadedSeen = (float)loadedCounter;
-            hwGroups = part0Groups();
-        }
-        auto t = hwViewText();
-        if (all || t != sentHwView)
-        {
-            sentHwView = t;
-            queueString(P_HW_VIEW, t);
-        }
-    }
-
-    void hwCommand(const std::string &c)
-    {
-        const int n = (int)hwEntries.size();
-        if (c == "u")
-            hwCursor = std::max(0, hwCursor - 1);
-        else if (c == "d")
-            hwCursor = std::min(std::max(0, n - 1), hwCursor + 1);
-        else if (c == "r")
-            hwBuild(curDir);
-        else if (c == "e" && hwCursor < n)
-        {
-            auto e = hwEntries[hwCursor];
-            auto name = e.substr(1);
-            if (e[0] == 'U')
-                applyString(P_BROWSE, fs::path(curDir).parent_path().string());
-            else if (e[0] == 'D')
-                applyString(P_BROWSE, (fs::path(curDir) / name).string());
-            else
-                load((fs::path(curDir) / name).string());
-        }
-    }
-
     void queueString(uint32_t p, const std::string &t)
     {
         std::lock_guard<std::mutex> g(strOutMutex);
@@ -1286,7 +1227,7 @@ struct Bridge::Impl
     // The listing goes out in chunks short enough for mod-host's feedback
     // messages (about 500 bytes): "<n>/<total>|<folder>|<entries>", entries
     // separated by '|', each starting with D (folder) or F (file).
-    std::vector<std::string> scanDir(const std::string &dir)
+    void sendListing(const std::string &dir)
     {
         std::vector<std::string> dirs, files;
         std::error_code ec;
@@ -1309,22 +1250,6 @@ struct Bridge::Impl
             entries.push_back("D" + d);
         for (auto &f : files)
             entries.push_back("F" + f);
-
-        return entries;
-    }
-
-    void hwBuild(const std::string &dir)
-    {
-        auto entries = scanDir(dir);
-        hwEntries.assign(1, "U..");
-        hwEntries.insert(hwEntries.end(), entries.begin(), entries.end());
-        hwCursor = 0;
-    }
-
-    void sendListing(const std::string &dir)
-    {
-        auto entries = scanDir(dir);
-        hwBuild(dir);
 
         const size_t maxChunk = 420;
         std::string shownDir = dir.size() > 200 ? dir.substr(dir.size() - 200) : dir;
@@ -1453,10 +1378,6 @@ struct Bridge::Impl
         }
         case P_LOAD_PATH:
             load(t);
-            break;
-        case P_HW_CMD:
-            hwCommand(t);
-            sentHwView = "\x01";
             break;
         case P_FOLDER_ADD:
             if (fs::is_directory(t) && t != defaultDir &&
@@ -1768,7 +1689,6 @@ struct Bridge::Impl
         if (all)
             sentPartFile = "\x01";
         sendPartFile();
-        sendHwView(all);
         // names: ask the audio thread after loads / structure changes, send when they changed
         if (namesReady.load())
         {

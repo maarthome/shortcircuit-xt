@@ -383,7 +383,9 @@ LV2_PATH=~/git/shortcircuit-xt/dist-linux-aarch64 lv2ls
 
 ## Loading files from the pi-Stomp display
 
-Long-press the Shortcircuit XT tile on the pi-Stomp. The browser shows the same folder as the panel.
-NAV turns the cursor; NAV click on **Open** enters a folder or loads the file (parts `.scp`,
-instruments, samples) with the load mode chosen in the panel. `.. (up)` is the first row. Tweak 2
-press goes back; **Macros** opens the parameter window with the macro names.
+1. Long-press the Shortcircuit XT tile on the pi-Stomp. The first row is **Select part**; the macros follow.
+2. Click **Select part** and choose **Part** (instruments and `.scp` parts, selected by default) or **Wave** (samples).
+3. The folder list opens on the panel's current folder and shows only that kind of file.
+4. Click a folder to open it; `.. (up)` goes to the parent folder.
+5. Click a file to load it. The load mode is the one set in the panel (add, replace part, replace group).
+
