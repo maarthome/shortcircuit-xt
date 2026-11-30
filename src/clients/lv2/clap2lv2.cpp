@@ -766,12 +766,14 @@ struct Plugin
         const auto mine = dir + "/from-" + role + ".bin";
         const auto theirs = dir + "/from-" + other + ".bin";
         const bool debug = getenv("SCXT_SYNC_DEBUG") != nullptr;
+        using clock = std::chrono::steady_clock;
+        constexpr auto settle = std::chrono::milliseconds(700);
         bool active = false;
-        size_t lastMine = 0, lastTheirs = 0;
+        size_t lastMine = 0, lastTheirs = 0, pendingTheirs = 0, pendingMine = 0;
+        clock::time_point theirsSince{}, mineSince{}, nextSave{};
         while (syncRun)
         {
-            for (int i = 0; i < 8 && syncRun; ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (!syncRun)
                 break;
             struct stat st;
@@ -783,28 +785,52 @@ struct Plugin
             if (!active)
             {
                 active = true;
-                lastMine = lastTheirs = 0;
+                lastMine = lastTheirs = pendingTheirs = pendingMine = 0;
             }
+            const auto now = clock::now();
+            // a change is applied only once it has stopped changing: every load rebuilds the
+            // other side's editor, which flashes while a knob is being turned
             std::vector<uint8_t> blob;
             if (readFile(theirs, blob) && hashOf(blob) != lastTheirs)
             {
-                lastTheirs = hashOf(blob);
+                const auto h = hashOf(blob);
+                if (h != pendingTheirs)
+                {
+                    pendingTheirs = h;
+                    theirsSince = now;
+                    continue;
+                }
+                if (now - theirsSince < settle)
+                    continue;
+                lastTheirs = h;
                 if (debug)
                     fprintf(stderr, "[scxt-sync %s] load %zu bytes\n", role.c_str(), blob.size());
                 if (loadBlob(blob.data(), blob.size()))
                 {
                     std::vector<uint8_t> again;
                     if (saveLocked(again))
-                        lastMine = hashOf(again);
+                        lastMine = pendingMine = hashOf(again);
                 }
                 continue;
             }
             // the editor starts blank: it must take over the host's state before it publishes anything
             if (role == "editor" && lastTheirs == 0)
                 continue;
+            if (now < nextSave)
+                continue;
+            nextSave = now + std::chrono::milliseconds(300);
             if (saveLocked(blob) && hashOf(blob) != lastMine)
             {
-                lastMine = hashOf(blob);
+                const auto h = hashOf(blob);
+                if (h != pendingMine)
+                {
+                    pendingMine = h;
+                    mineSince = now;
+                    continue;
+                }
+                if (now - mineSince < settle)
+                    continue;
+                lastMine = h;
                 if (debug)
                     fprintf(stderr, "[scxt-sync %s] publish %zu bytes\n", role.c_str(), blob.size());
                 writeFileAtomic(mine, blob);
