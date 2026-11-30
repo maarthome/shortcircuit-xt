@@ -1,0 +1,9 @@
+[Unit]
+Description=Shortcircuit XT X11 GUI helper (for the MOD panel switch)
+
+[Service]
+ExecStart=%h/.local/share/shortcircuit-xt-x11/scxt-x11-helper.py
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

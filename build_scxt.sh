@@ -14,6 +14,8 @@
 #   --no-deps          don't apt-get install the build dependencies (= SKIP_DEPS=1)
 #   --deploy           install on the pi-Stomp over ssh (needs PISTOMP=user@host)
 #                      and restart mod-host and mod-ui there
+#   --x11              with --deploy: also (re)install the helper behind the panel's
+#                      "GUI" button (editor window as a web page via VNC) on the pi-Stomp
 #   --lv2-dir DIR      LV2 folder on the pi-Stomp (default: ~/.lv2 of the ssh user)
 #                      or, with --deb, the folder the package installs into
 #                      (default for --deb: /usr/lib/lv2); also LV2_DIR=DIR
@@ -51,7 +53,7 @@ ROOT="$PWD"
 
 usage() { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; }
 
-DO_DEPLOY=0; DO_ZYNTHIAN=0; DO_DEB=0; DEB_ONLY=0; WITH_CLAP=0
+DO_DEPLOY=0; DO_X11=0; DO_ZYNTHIAN=0; DO_DEB=0; DEB_ONLY=0; WITH_CLAP=0
 LV2_DIR="${LV2_DIR:-}"
 INSTRUMENTS=""
 while [ $# -gt 0 ]; do
@@ -59,6 +61,7 @@ while [ $# -gt 0 ]; do
         --deps)       SKIP_DEPS=0 ;;
         --no-deps)    SKIP_DEPS=1 ;;
         --deploy)     DO_DEPLOY=1 ;;
+        --x11)        DO_X11=1 ;;
         --zynthian)   DO_ZYNTHIAN=1 ;;
         --deb)        DO_DEB=1 ;;
         --deb-only)   DO_DEB=1; DEB_ONLY=1 ;;
@@ -247,6 +250,17 @@ deploy_pistomp() {
     log "Installing on the pi-Stomp ($PISTOMP:$dest)"
     ssh "$PISTOMP" "mkdir -p '$dest' && rm -rf '$dest/$BUNDLE_NAME'"
     rsync -a --protect-args "$BUNDLE" "$PISTOMP:$dest/"
+    if [ "$DO_X11" = "1" ]; then
+        log "Installing the GUI helper on the pi-Stomp"
+        ssh "$PISTOMP" "mkdir -p .local/share/shortcircuit-xt-x11 .config/systemd/user"
+        rsync -a "$ROOT/mod/x11/scxt-x11-helper.py" "$ROOT/mod/x11/scxt-x11-gui" "$PISTOMP:.local/share/shortcircuit-xt-x11/"
+        rsync -a "$ROOT/mod/x11/scxt-x11-helper.service" "$PISTOMP:.config/systemd/user/"
+        ssh -t "$PISTOMP" "chmod +x .local/share/shortcircuit-xt-x11/*; \
+            for c in Xvfb x11vnc websockify jalv; do command -v \$c >/dev/null || echo \"missing \$c: sudo apt install xvfb x11vnc novnc websockify jalv matchbox-window-manager\"; done; \
+            sudo loginctl enable-linger \$USER; systemctl --user daemon-reload; \
+            systemctl --user enable scxt-x11-helper; \
+            systemctl --user restart scxt-x11-helper"
+    fi
     log "Restarting mod-host and mod-ui on the pi-Stomp (may ask for its sudo password)"
     ssh -t "$PISTOMP" "sudo systemctl restart mod-host mod-ui"
 }

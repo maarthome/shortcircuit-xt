@@ -14,6 +14,7 @@ Raspberry Pi 5 (aarch64, Debian trixie), used on a pi-Stomp (MOD) and a Zynthian
 | `src/clients/lv2/scxt_params.h` | the panel's LV2 parameters (group, file browser, group settings, EG1) |
 | `src/clients/lv2/scxt_bridge.cpp`, `.h` | turns panel parameter changes into the engine messages Shortcircuit XT's editor sends, and reports values back |
 | `mod/modgui.ttl`, `mod/modgui/` | the MOD panel (pi-Stomp) |
+| `mod/x11/` | helper behind the panel's "GUI" button: the Shortcircuit editor as a web page (VNC) |
 | `src/clients/lv2/clap2lv2_ttl.cpp` | `scxt-lv2-ttl`: writes the bundle's `.ttl` files from the plugin's own knob list |
 | `src/clients/lv2/CMakeLists.txt` | targets `scxt_lv2` and `scxt-lv2-ttl` |
 | `src/clients/lv2/README.md` | technical description |
@@ -242,3 +243,27 @@ check `src/scxt-plugin/clap/` for changes in how the plugin talks to its host.
   script does this with `--deploy`.
 - Zynthian log:
   `journalctl -u zynthian -b --no-pager | grep -i -E "shortcircuit|zynthian widget" | tail -20`.
+
+
+## The editor window as a web page (the "GUI" button)
+
+Same idea as in the Surge repo. The panel's **GUI** button (top bar) asks a small helper on the pi-Stomp
+(`~/.local/share/shortcircuit-xt-x11/scxt-x11-helper.py`, user service `scxt-x11-helper`, port 8766) to start
+`jalv` with Shortcircuit XT's own editor on a virtual screen (Xvfb, own silent dummy JACK server) and serve it
+with x11vnc + noVNC (web page on port 6081, VNC on 5901, no password; LAN only). The page opens in a new tab on
+your PC. Click the button again to stop it.
+
+The window is a second instance, so the two instances copy their whole state to each other while it runs
+(`clap2lv2.cpp`, `Plugin::syncLoop`): files `from-mod.bin` / `from-editor.bin` in `/tmp/scxt-sync`, written
+only when the state changed, the last change wins. The editor takes over the state of the pedalboard instance
+when it starts. Use the editor for zones and samples; the panel and the display for playing.
+
+Install on the pi-Stomp (from the dev Pi 5, once; needs `sudo apt install xvfb x11vnc novnc websockify jalv
+matchbox-window-manager` on the pi-Stomp, not `jackd2`):
+
+```
+JOBS=4 PISTOMP=pistomp@pistomp.local ./build_scxt.sh --deploy --no-deps --x11
+```
+
+Limits: with several Shortcircuit XT in one pedalboard they all follow the window; a copy takes a moment and
+restarts sounding notes; debug with `SCXT_SYNC_DEBUG=1`; helper log in `/tmp/scxt-x11.log`.

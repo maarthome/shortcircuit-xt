@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Opens the Shortcircuit XT LV2 plugin with its own X11 window (via jalv).
+# DISPLAY decides where the window shows up (the MOD panel helper uses a virtual screen shown via VNC/noVNC),
+# Note: this is a separate Shortcircuit XT instance, not the one inside the MOD pedalboard.
+set -u
+URI="https://github.com/maarthome/shortcircuit-xt#lv2"
+NAME="ShortcircuitXT"
+
+JALV=""
+for c in jalv.gtk3 jalv.gtk jalv.qt5 jalv.qt6 jalv; do
+  if command -v "$c" >/dev/null 2>&1; then JALV="$c"; break; fi
+done
+if [[ -z "$JALV" ]]; then
+  echo "jalv is not installed. Run: sudo apt install jalv" >&2
+  exit 1
+fi
+export LV2_PATH="${LV2_PATH:-$HOME/.lv2:/usr/lib/lv2:/usr/local/lib/lv2}"
+
+connect_ports() {
+  # best effort: audio to the system outputs, keyboard MIDI from the system capture ports
+  sleep 4
+  command -v jack_connect >/dev/null 2>&1 || return 0
+  jack_connect "$NAME:out_l" system:playback_1 >/dev/null 2>&1 || true
+  jack_connect "$NAME:out_r" system:playback_2 >/dev/null 2>&1 || true
+  local m
+  for m in $(jack_lsp 2>/dev/null | grep '^system:midi_capture'); do
+    jack_connect "$m" "$NAME:events_in" >/dev/null 2>&1 || true
+  done
+}
+
+# the window is only for editing (silent; the helper gives it a private dummy JACK server); the sound comes from the plugin in MOD.
+# SCXT_X11_AUDIO=1 also connects it to the system audio/MIDI ports.
+[[ "${SCXT_X11_AUDIO:-0}" == 1 ]] && connect_ports &
+exec "$JALV" -n "$NAME" "$URI"

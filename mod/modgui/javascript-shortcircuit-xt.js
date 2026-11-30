@@ -1268,6 +1268,46 @@ function (event, funcs) {
         });
     }
 
+    // "GUI": asks the helper on the pi-Stomp (port 8766) to start the plugin editor on a virtual
+    // screen and opens it as a web page (noVNC). Click again to stop it.
+    function wireGui(d, btn) {
+        var base = 'http://' + location.hostname + ':8766', running = false;
+        function call(path, cb) {
+            try {
+                var x = new XMLHttpRequest();
+                x.open('GET', base + path, true);
+                x.timeout = 20000;
+                x.onload = function () { var r = {}; try { r = JSON.parse(x.responseText); } catch (e) {} cb(r); };
+                x.onerror = x.ontimeout = function () { cb(null); };
+                x.send();
+            } catch (e) { cb(null); }
+        }
+        function show(on) {
+            running = !!on;
+            btn.classList.toggle('on', running);
+            btn.innerHTML = running ? 'GUI on &#9632;' : 'GUI &#8599;';
+        }
+        call('/status', function (r) { if (r) show(r.running); });
+        btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (running) { call('/stop', function (r) { show(r ? r.running : false); d.status.textContent = 'GUI stopped'; }); return; }
+            // open the tab inside the click (popup blockers), fill in the address later
+            var w = window.open('', '_blank');
+            d.status.textContent = 'Starting GUI …';
+            call('/start', function (r) {
+                if (r && r.running) {
+                    show(true);
+                    if (w) { w.location = r.url; d.status.textContent = 'GUI running - opened in a new tab'; }
+                    else d.status.textContent = 'Open ' + r.url;
+                } else {
+                    if (w) w.close();
+                    show(false);
+                    d.status.textContent = r ? (r.error || 'GUI failed to start') : 'GUI helper not running on the pi-Stomp (deploy with --x11)';
+                }
+            });
+        });
+    }
+
     // ---- build ----
     function build(d) {
         var root = d.icon.find('.scx-root')[0];
@@ -1279,6 +1319,9 @@ function (event, funcs) {
         d.status = el('div', 'scx-sub scx-status', top, '');
         var grp = el('div', 'scx-group scx-ctl', top);
         var prev = el('button', '', grp, '◀'), gname = el('select', 'scx-gsel', grp), next = el('button', '', grp, '▶');
+        var gui = el('button', 'scx-gui scx-ctl', top, 'GUI \u2197');
+        gui.title = 'Open the Shortcircuit XT editor window as a web page (VNC) on this PC; edits there are copied to this plugin';
+        wireGui(d, gui);
         d.groupLabel = gname;
         d.group = -1; // All groups
         gname.addEventListener('mousedown', function (e) { e.stopPropagation(); });

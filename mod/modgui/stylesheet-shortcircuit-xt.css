@@ -309,3 +309,5 @@
 .scxt .scx-audio .scx-lfo-note { width: 100%; text-align: left; }
 .scxt .scx-dlg-cur { font-size: 13px; color: #f0d9b0; margin-bottom: 10px; word-break: break-all; }
 .scxt .scx-dlg-extra > .scx-dlg-chk { display: block; }
+.scxt .scx-gui { height: 22px; min-width: 0; padding: 0 10px; font-size: 11px; letter-spacing: .04em; }
+.scxt .scx-gui.on { color: #f0a83a; border-color: #f0a83a; }

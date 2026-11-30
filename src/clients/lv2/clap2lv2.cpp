@@ -38,10 +38,19 @@
 
 #include <sys/stat.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <iterator>
 #include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 #ifndef CLAP2LV2_URI
@@ -278,11 +287,14 @@ struct Plugin
         transport.tempo = 120.0;
         transport.tsig_num = 4;
         transport.tsig_denom = 4;
+        if (state)
+            startSync();
         return true;
     }
 
     ~Plugin()
     {
+        stopSync();
         bridge.reset();
         if (clap)
         {
@@ -640,7 +652,7 @@ struct Plugin
         if (!state)
             return LV2_STATE_ERR_NO_FEATURE;
         std::vector<uint8_t> blob;
-        if (!saveBlob(blob))
+        if (!saveLocked(blob))
             return LV2_STATE_ERR_UNKNOWN;
         writeLastState(blob);
         return store(h, u.stateKey, blob.data(), blob.size(), u.atomChunk,
@@ -656,7 +668,13 @@ struct Plugin
         auto *data = (const uint8_t *)retrieve(h, u.stateKey, &size, &type, &flags);
         if (!data || size == 0)
             return LV2_STATE_ERR_NO_PROPERTY;
+        if (!loadBlob(data, size))
+            return LV2_STATE_ERR_UNKNOWN;
+        return LV2_STATE_SUCCESS;
+    }
 
+    bool loadBlob(const uint8_t *data, size_t size)
+    {
         struct Reader
         {
             const uint8_t *d;
@@ -671,8 +689,11 @@ struct Plugin
                               r->pos += sz;
                               return (int64_t)sz;
                           }};
-        if (!state->load(clap, &is))
-            return LV2_STATE_ERR_UNKNOWN;
+        {
+            std::lock_guard<std::mutex> g(stateMutex);
+            if (!state->load(clap, &is))
+                return false;
+        }
         if (bridge)
             bridge->stateChanged();
 
@@ -685,7 +706,123 @@ struct Plugin
                 if (params->get_value(clap, paramIds[i], &v))
                     paramLast[i] = (float)v;
             }
-        return LV2_STATE_SUCCESS;
+        return true;
+    }
+
+    // --- editor window sync -------------------------------------------------
+    // The editor window runs as a second instance (jalv, SCXT_SYNC_ROLE=editor) next to the one in
+    // the host. While <dir>/enabled exists, each side publishes its whole state as <dir>/from-<role>.bin
+    // when it changed and loads the other side's file when that changed. The last writer wins.
+    std::mutex stateMutex;
+    std::thread syncThread;
+    std::atomic<bool> syncRun{false};
+
+    static std::string syncDir()
+    {
+        const char *d = getenv("SCXT_SYNC_DIR");
+        return d && *d ? d : "/tmp/scxt-sync";
+    }
+
+    static bool readFile(const std::string &path, std::vector<uint8_t> &out)
+    {
+        std::ifstream f(path, std::ios::binary);
+        if (!f)
+            return false;
+        out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        return !out.empty();
+    }
+
+    static size_t hashOf(const std::vector<uint8_t> &b)
+    {
+        return std::hash<std::string_view>{}(std::string_view((const char *)b.data(), b.size()));
+    }
+
+    static void writeFileAtomic(const std::string &path, const std::vector<uint8_t> &b)
+    {
+        auto tmp = path + ".tmp";
+        if (FILE *f = fopen(tmp.c_str(), "wb"))
+        {
+            bool ok = fwrite(b.data(), 1, b.size(), f) == b.size();
+            ok = (fclose(f) == 0) && ok;
+            if (ok)
+                rename(tmp.c_str(), path.c_str());
+            else
+                remove(tmp.c_str());
+        }
+    }
+
+    bool saveLocked(std::vector<uint8_t> &blob)
+    {
+        std::lock_guard<std::mutex> g(stateMutex);
+        return saveBlob(blob);
+    }
+
+    void syncLoop()
+    {
+        const char *r = getenv("SCXT_SYNC_ROLE");
+        const std::string role = r && *r ? r : "mod";
+        const std::string other = role == "editor" ? "mod" : "editor";
+        const auto dir = syncDir();
+        const auto mine = dir + "/from-" + role + ".bin";
+        const auto theirs = dir + "/from-" + other + ".bin";
+        const bool debug = getenv("SCXT_SYNC_DEBUG") != nullptr;
+        bool active = false;
+        size_t lastMine = 0, lastTheirs = 0;
+        while (syncRun)
+        {
+            for (int i = 0; i < 8 && syncRun; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (!syncRun)
+                break;
+            struct stat st;
+            if (stat((dir + "/enabled").c_str(), &st) != 0)
+            {
+                active = false;
+                continue;
+            }
+            if (!active)
+            {
+                active = true;
+                lastMine = lastTheirs = 0;
+            }
+            std::vector<uint8_t> blob;
+            if (readFile(theirs, blob) && hashOf(blob) != lastTheirs)
+            {
+                lastTheirs = hashOf(blob);
+                if (debug)
+                    fprintf(stderr, "[scxt-sync %s] load %zu bytes\n", role.c_str(), blob.size());
+                if (loadBlob(blob.data(), blob.size()))
+                {
+                    std::vector<uint8_t> again;
+                    if (saveLocked(again))
+                        lastMine = hashOf(again);
+                }
+                continue;
+            }
+            // the editor starts blank: it must take over the host's state before it publishes anything
+            if (role == "editor" && lastTheirs == 0)
+                continue;
+            if (saveLocked(blob) && hashOf(blob) != lastMine)
+            {
+                lastMine = hashOf(blob);
+                if (debug)
+                    fprintf(stderr, "[scxt-sync %s] publish %zu bytes\n", role.c_str(), blob.size());
+                writeFileAtomic(mine, blob);
+            }
+        }
+    }
+
+    void startSync()
+    {
+        syncRun = true;
+        syncThread = std::thread([this] { syncLoop(); });
+    }
+
+    void stopSync()
+    {
+        syncRun = false;
+        if (syncThread.joinable())
+            syncThread.join();
     }
 };
 
