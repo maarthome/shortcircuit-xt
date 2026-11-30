@@ -124,6 +124,8 @@ enum ParamId : uint32_t
                       // mod-ui caches it and replays it to new clients; a write just re-sends the names
     P_MACRO_EDIT,     // panel -> plugin: "<macro>,<name>"
     P_PART_FILE,      // plugin -> panel: the .scp part 1 was loaded from or last saved to ("" = none)
+    P_HW_CMD,         // pi-Stomp -> plugin: file browser command u (up) d (down) e (enter / load) r (refresh)
+    P_HW_VIEW,        // plugin -> pi-Stomp: "<load mode>|<groups>|<folder>|<cursor>|<count>|<top>|<entries>..."
 
     P_NUM
 };
@@ -238,6 +240,8 @@ inline const ParamDef paramDefs[P_NUM] = {
     {"macro_names", "Macro names", 0, 0, 0, true, false},
     {"macro_edit", "Macro rename", 0, 0, 0, true, false},
     {"part_file", "Part 1 file", 0, 0, 0, false, false},
+    {"hw_cmd", "Hardware browser command", 0, 0, 0, true, false},
+    {"hw_view", "Hardware browser view", 0, 0, 0, false, false},
 };
 
 } // namespace scxt_lv2

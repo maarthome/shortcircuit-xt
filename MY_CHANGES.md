@@ -120,7 +120,13 @@ The plugin lists the folders itself (the listing goes to the panel in pieces of 
 characters, because mod-host passes at most about 500 per message) and loads files by their full
 path, so new files on the pi-Stomp or a USB stick show up straight away.
 
-Still to come: selecting files with the pi-Stomp's own display and buttons.
+On the pi-Stomp's own display: long-press the Shortcircuit XT tile to open the file browser. It lists
+the same folder as the panel (the plugin keeps the folder, cursor and load mode). NAV turns the
+cursor, NAV click on **Open** enters a folder or loads the file with the panel's current load mode
+(add / replace part / replace group), the first row `.. (up)` goes to the parent folder, Tweak 2
+press goes back, and **Macros** opens the usual parameter window with the macro names. Needs the
+matching pi-Stomp software (maarthome/pi-stomp, `My_Changes`). The plugin side is the string
+parameters `hw_cmd` (u d e r) and `hw_view`.
 
 ## Building on the dev Pi 5
 

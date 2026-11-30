@@ -380,3 +380,10 @@ LV2_PATH=~/git/shortcircuit-xt/dist-linux-aarch64 lv2ls
 - Parts 2–16: the panel works on part 1 only, by choice.
 - Zone editing (key ranges, loops, zone envelopes and filters): use Shortcircuit's own editor.
 - Audio inputs: Shortcircuit XT has none; left out by choice.
+
+## Loading files from the pi-Stomp display
+
+Long-press the Shortcircuit XT tile on the pi-Stomp. The browser shows the same folder as the panel.
+NAV turns the cursor; NAV click on **Open** enters a folder or loads the file (parts `.scp`,
+instruments, samples) with the load mode chosen in the panel. `.. (up)` is the first row. Tweak 2
+press goes back; **Macros** opens the parameter window with the macro names.
