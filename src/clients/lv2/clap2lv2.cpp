@@ -44,6 +44,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -429,11 +430,19 @@ struct Plugin
                     if (val->type == u.atomString || val->type == u.atomPath)
                     {
                         auto *t = (const char *)LV2_ATOM_BODY_CONST(val);
-                        bridge->postString(i, t, (uint32_t)strnlen(t, val->size));
+                    {
+                        const auto len = (uint32_t)strnlen(t, val->size);
+                        bridge->postString(i, t, len);
+                        if (replayedText(i))
+                            recordEvent('s', i, 0, std::string(t, len));
+                    }
                     }
                 }
                 else
+                {
                     bridge->post(i, (float)atomNumber(val, 0));
+                    recordEvent('f', i, (float)atomNumber(val, 0));
+                }
                 return;
             }
     }
@@ -502,6 +511,8 @@ struct Plugin
 
         inEvents.clear();
 
+        replayEvents();
+
         // control ports -> CLAP param events at frame 0
         for (size_t i = 0; i < paramPorts.size(); ++i)
         {
@@ -511,6 +522,7 @@ struct Plugin
             if (v != paramLast[i])
             {
                 paramLast[i] = v;
+                recordEvent('c', paramIds[i], v);
                 if (auto *e = inEvents.add())
                 {
                     auto &p = e->param;
@@ -717,6 +729,125 @@ struct Plugin
     std::thread syncThread;
     std::atomic<bool> syncRun{false};
 
+    // Panel, display and knob edits on the host instance are also logged and replayed by the editor
+    // instance as the same small messages: a whole state load rebuilds the editor window.
+    struct SyncEvent
+    {
+        char kind; // 'c' clap parameter, 'f' panel number, 's' panel text
+        uint32_t id;
+        float value;
+        std::string text;
+    };
+    std::mutex evMutex;
+    std::vector<SyncEvent> evOut, evIn;
+    std::atomic<bool> evRecord{false};
+
+    void recordEvent(char kind, uint32_t id, float value, const std::string &text = {})
+    {
+        if (!evRecord.load(std::memory_order_relaxed))
+            return;
+        std::lock_guard<std::mutex> g(evMutex);
+        if (evOut.size() < 4096)
+            evOut.push_back({kind, id, value, text});
+    }
+
+    static bool replayedText(uint32_t p)
+    {
+        return p != scxt_lv2::P_BROWSE && p != scxt_lv2::P_FOLDER_ADD && p != scxt_lv2::P_FOLDER_REMOVE &&
+               p != scxt_lv2::P_SAVE_PART;
+    }
+
+    void replayEvents()
+    {
+        std::vector<SyncEvent> todo;
+        {
+            std::unique_lock<std::mutex> g(evMutex, std::try_to_lock);
+            if (!g.owns_lock() || evIn.empty())
+                return;
+            todo.swap(evIn);
+        }
+        for (auto &e : todo)
+        {
+            if (e.kind == 'c')
+            {
+                if (auto *ev = inEvents.add())
+                {
+                    auto &p = ev->param;
+                    p.header = {sizeof(clap_event_param_value_t), 0, CLAP_CORE_EVENT_SPACE_ID,
+                                CLAP_EVENT_PARAM_VALUE, 0};
+                    p.param_id = e.id;
+                    p.cookie = nullptr;
+                    p.note_id = -1;
+                    p.port_index = -1;
+                    p.channel = -1;
+                    p.key = -1;
+                    p.value = e.value;
+                }
+            }
+            else if (bridge && e.id < scxt_lv2::P_NUM)
+            {
+                if (e.kind == 'f')
+                    bridge->post(e.id, e.value);
+                else if (e.kind == 's')
+                    bridge->postString(e.id, e.text.c_str(), (uint32_t)e.text.size());
+            }
+        }
+    }
+
+    static void writeEvents(const std::string &path, const std::vector<SyncEvent> &evs)
+    {
+        FILE *f = fopen(path.c_str(), "ab");
+        if (!f)
+            return;
+        for (auto &e : evs)
+        {
+            fprintf(f, "%c %u %.9g ", e.kind, e.id, (double)e.value);
+            for (unsigned char ch : e.text)
+                fprintf(f, "%02x", ch);
+            fputc('\n', f);
+        }
+        fclose(f);
+    }
+
+    // complete lines of <path> after <offset>; advances <offset>
+    static std::vector<SyncEvent> readEvents(const std::string &path, size_t &offset)
+    {
+        std::vector<SyncEvent> got;
+        std::ifstream f(path, std::ios::binary);
+        if (!f)
+            return got;
+        f.seekg(0, std::ios::end);
+        const size_t end = (size_t)f.tellg();
+        if (end <= offset)
+        {
+            offset = std::min(offset, end);
+            return got;
+        }
+        std::string chunk(end - offset, '\0');
+        f.seekg((std::streamoff)offset);
+        f.read(chunk.data(), (std::streamsize)chunk.size());
+        const auto last = chunk.rfind('\n');
+        if (last == std::string::npos)
+            return got;
+        chunk.resize(last + 1);
+        offset += chunk.size();
+        std::istringstream in(chunk);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            std::istringstream ls(line);
+            SyncEvent e{};
+            std::string hex;
+            if (!(ls >> e.kind >> e.id >> e.value))
+                continue;
+            ls >> hex;
+            for (size_t k = 0; k + 1 < hex.size(); k += 2)
+                e.text.push_back((char)std::stoi(hex.substr(k, 2), nullptr, 16));
+            got.push_back(std::move(e));
+        }
+        return got;
+    }
+
     static std::string syncDir()
     {
         const char *d = getenv("SCXT_SYNC_DIR");
@@ -768,34 +899,43 @@ struct Plugin
         const bool debug = getenv("SCXT_SYNC_DEBUG") != nullptr;
         using clock = std::chrono::steady_clock;
         const auto ms = [](clock::time_point t) {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
+            return (long)std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count();
         };
         const bool isEditor = role == "editor";
+        const auto evFile = dir + "/events-mod.log";
         bool active = false, gotFirstPeer = false;
-        size_t lastHash = 0;
+        size_t lastHash = 0, evOffset = 0;
         long long lastPeerTime = 0;
-        long settleUntil = 0;
-        int tick = 0;
+        long settleUntil = 0, quietUntil = 0;
         while (syncRun)
         {
-            for (int i = 0; i < 5 && syncRun; ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            if (!syncRun || (++tick & 3) != 0)
-                continue; // 0.4 s, as the Surge sync
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!syncRun)
+                break;
             struct stat st;
             if (stat((dir + "/enabled").c_str(), &st) != 0)
             {
                 active = false;
+                evRecord = false;
                 continue;
             }
-            const long now = (long)ms(clock::now());
             std::vector<uint8_t> blob;
             if (!active)
             {
                 active = true;
                 gotFirstPeer = false;
                 lastPeerTime = 0;
-                settleUntil = 0;
+                settleUntil = quietUntil = 0;
+                evOffset = 0;
+                if (!isEditor)
+                {
+                    {
+                        std::lock_guard<std::mutex> g(evMutex);
+                        evOut.clear();
+                    }
+                    remove(evFile.c_str());
+                    evRecord = true;
+                }
                 if (saveLocked(blob))
                 {
                     lastHash = hashOf(blob);
@@ -806,8 +946,39 @@ struct Plugin
                     fprintf(stderr, "[scxt-sync %s] active\n", role.c_str());
                 continue;
             }
+            long now = ms(clock::now());
 
-            // 1. the other instance changed something -> take over its complete state
+            // edits that reach the editor as events do not also go there as a whole state
+            if (!isEditor)
+            {
+                std::vector<SyncEvent> out;
+                {
+                    std::lock_guard<std::mutex> g(evMutex);
+                    out.swap(evOut);
+                }
+                if (!out.empty())
+                {
+                    writeEvents(evFile, out);
+                    quietUntil = now + 3000;
+                }
+            }
+            else if (gotFirstPeer)
+            {
+                auto got = readEvents(evFile, evOffset);
+                if (!got.empty())
+                {
+                    if (debug)
+                        fprintf(stderr, "[scxt-sync %s] replay %zu events\n", role.c_str(), got.size());
+                    {
+                        std::lock_guard<std::mutex> g(evMutex);
+                        for (auto &e : got)
+                            evIn.push_back(std::move(e));
+                    }
+                    quietUntil = now + 3000;
+                }
+            }
+
+            // 1. the other instance sent its whole state -> take it over
             struct stat pst;
             const long long peerTime =
                 stat(theirs.c_str(), &pst) == 0 ? (long long)pst.st_mtim.tv_sec * 1000000000LL + pst.st_mtim.tv_nsec : 0;
@@ -816,11 +987,18 @@ struct Plugin
                 lastPeerTime = peerTime;
                 if (loadBlob(blob.data(), blob.size()))
                 {
+                    if (isEditor && !gotFirstPeer)
+                    {
+                        // the state already holds every event logged so far
+                        size_t skip = 0;
+                        readEvents(evFile, skip);
+                        evOffset = skip;
+                    }
                     gotFirstPeer = true;
                     std::vector<uint8_t> again;
                     if (saveLocked(again))
                         lastHash = hashOf(again);
-                    settleUntil = (long)ms(clock::now()) + 1500;
+                    settleUntil = ms(clock::now()) + 1500;
                     if (debug)
                         fprintf(stderr, "[scxt-sync %s] took over %zu bytes\n", role.c_str(), blob.size());
                     continue;
@@ -847,10 +1025,12 @@ struct Plugin
             if (isEditor && !gotFirstPeer)
                 continue;
 
-            // 4. something changed here -> send the complete state to the other instance
+            // 4. something changed here -> send the complete state, unless events carry it
             if (saveLocked(blob) && hashOf(blob) != lastHash)
             {
                 lastHash = hashOf(blob);
+                if (now < quietUntil)
+                    continue;
                 writeFileAtomic(mine, blob);
                 if (debug)
                     fprintf(stderr, "[scxt-sync %s] sent %zu bytes\n", role.c_str(), blob.size());
