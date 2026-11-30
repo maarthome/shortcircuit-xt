@@ -253,10 +253,12 @@ Same idea as in the Surge repo. The panel's **GUI** button (top bar) asks a smal
 with x11vnc + noVNC (web page on port 6081, VNC on 5901, no password; LAN only). The page opens in a new tab on
 your PC. Click the button again to stop it.
 
-The window is a second instance, so the two instances copy their whole state to each other while it runs
-(`clap2lv2.cpp`, `Plugin::syncLoop`): files `from-mod.bin` / `from-editor.bin` in `/tmp/scxt-sync`, written
-only when the state changed, the last change wins. The editor takes over the state of the pedalboard instance
-when it starts. Use the editor for zones and samples; the panel and the display for playing.
+The window is a second instance. When it starts it takes over the whole state of the pedalboard instance
+(`from-mod.bin`). After that everything you change on the panel, the display or a knob is logged by the
+pedalboard instance (`events-mod.log`) and replayed by the editor instance as the same small messages, so the
+editor does not reload (a state load rebuilds the whole editor window and flashes). Edits made in the editor
+window go back to the pedalboard instance as a whole state (`from-editor.bin`), once they have stopped changing
+for 0.7 s. A pedalboard or snapshot load on the host is copied as a whole state too.
 
 Install on the pi-Stomp (from the dev Pi 5, once; needs `sudo apt install xvfb x11vnc novnc websockify jalv
 matchbox-window-manager` on the pi-Stomp, not `jackd2`):
