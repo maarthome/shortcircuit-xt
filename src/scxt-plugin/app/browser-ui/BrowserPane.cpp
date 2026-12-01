@@ -374,10 +374,6 @@ struct DriveFSArea : juce::Component, HasEditor, KeyCommandTarget
                 include = include || dir_entry.is_directory();
                 // and loadable files
                 include = include || editor->browser.isLoadableFile(dir_entry.path());
-                // but skip files starting with a '.'
-                auto fn = dir_entry.path().filename().u8string();
-                include = include && (fn.empty() || fn[0] != '.');
-                // TODO: And consider skipping hidden directories (but that's OS dependent)
 
                 if (include)
                 {
