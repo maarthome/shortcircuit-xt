@@ -1235,7 +1235,7 @@ struct Bridge::Impl
              !ec && it != fs::directory_iterator(); it.increment(ec))
         {
             auto name = it->path().filename().string();
-            if (name.empty() || name[0] == '.' || name.find('|') != std::string::npos)
+            if (name.empty() || name.find('|') != std::string::npos)
                 continue;
             std::error_code e2;
             if (it->is_directory(e2))
