@@ -270,3 +270,9 @@ JOBS=4 PISTOMP=pistomp@pistomp.local ./build_scxt.sh --deploy --no-deps --x11
 
 Limits: with several Shortcircuit XT in one pedalboard they all follow the window; a copy takes a moment and
 restarts sounding notes; debug with `SCXT_SYNC_DEBUG=1`; helper log in `/tmp/scxt-x11.log`.
+
+## Build tuned for the Raspberry Pi 5
+
+`build_scxt.sh` compiles with `-mcpu=cortex-a76` by default (checked first that the compiler accepts it). The
+result does not run on a Pi 4. `--no-tune` (or `TUNE_PI5=0`) builds generic code; with `--zynthian` or `--deb` the
+build is generic unless `TUNE_PI5=1` is set. The first tuned build recompiles everything.

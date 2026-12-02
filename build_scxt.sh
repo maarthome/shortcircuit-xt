@@ -28,6 +28,9 @@
 #                      --deploy; like Surge's ~/.local/share/surge-xt) or into the
 #                      .deb as /usr/share/ShortCircuit-XT (with --deb). The panel can
 #                      also browse any other folder (USB stick etc.) and remembers it
+#   --no-tune          generic aarch64 code. By default the build is tuned for the Raspberry Pi 5
+#                      CPU (-mcpu=cortex-a76), which does not run on a Pi 4; with --zynthian or
+#                      --deb it is generic unless you set TUNE_PI5=1 (= TUNE_PI5=0)
 #   --with-clap        also build the plain CLAP (dist-linux-aarch64/Shortcircuit XT.clap)
 #   -h, --help         this help
 #
@@ -56,12 +59,14 @@ usage() { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; }
 DO_DEPLOY=0; DO_X11=0; DO_ZYNTHIAN=0; DO_DEB=0; DEB_ONLY=0; WITH_CLAP=0
 LV2_DIR="${LV2_DIR:-}"
 INSTRUMENTS=""
+TUNE_PI5="${TUNE_PI5:-auto}"
 while [ $# -gt 0 ]; do
     case "$1" in
         --deps)       SKIP_DEPS=0 ;;
         --no-deps)    SKIP_DEPS=1 ;;
         --deploy)     DO_DEPLOY=1 ;;
         --x11)        DO_X11=1 ;;
+        --no-tune)    TUNE_PI5=0 ;;
         --zynthian)   DO_ZYNTHIAN=1 ;;
         --deb)        DO_DEB=1 ;;
         --deb-only)   DO_DEB=1; DEB_ONLY=1 ;;
@@ -183,8 +188,22 @@ build() {
     log "Updating submodules"
     git submodule update --init --recursive
 
+    if [ "$TUNE_PI5" = "auto" ]; then
+        if [ "$DO_ZYNTHIAN" = "1" ] || [ "$DO_DEB" = "1" ]; then TUNE_PI5=0; else TUNE_PI5=1; fi
+    fi
+    local cpu_flags=""
+    if [ "$TUNE_PI5" = "1" ] && [ "$(uname -m)" = "aarch64" ]; then
+        if echo 'int main(){}' | "${CXX:-c++}" -mcpu=cortex-a76 -x c++ -c - -o /dev/null 2>/dev/null; then
+            cpu_flags="-mcpu=cortex-a76"
+            log "Tuning for the Raspberry Pi 5 CPU ($cpu_flags); --no-tune for generic code"
+        else
+            log "The compiler does not accept -mcpu=cortex-a76, building generic"
+        fi
+    fi
+
     log "Configuring Shortcircuit XT with LV2"
     cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS="$cpu_flags" -DCMAKE_CXX_FLAGS="$cpu_flags" \
         -DSCXT_BUILD_LV2=ON -DSCXT_BUILD_VST3=OFF
 
     local targets=(scxt_lv2 scxt-lv2-ttl)
