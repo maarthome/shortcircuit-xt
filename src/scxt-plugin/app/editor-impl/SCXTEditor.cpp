@@ -361,8 +361,9 @@ void SCXTEditor::idle()
 
     if (checkWelcomeCountdown == 0)
     {
-        auto sc = defaultsProvider.getUserDefaultValue(scxt::infrastructure::welcomeScreenSeen, -1);
-        if (sc != other_screens::WelcomeScreen::welcomeVersion)
+        auto sc =
+            defaultsProvider.getUserDefaultValue(scxt::infrastructure::welcomeHash, std::string{});
+        if (sc != welcomeScreen->contentHash())
         {
             showWelcomeOverlay();
         }
@@ -903,6 +904,9 @@ bool SCXTEditor::handleGlobalKeyCommand(KeyCommands command)
         return true;
     case SHOW_ABOUT:
         showAboutOverlay();
+        return true;
+    case SHOW_ACCESSIBILITY_MENU:
+        showAccessibilityMenu();
         return true;
     case SAVE_PART:
         if (headerRegion)

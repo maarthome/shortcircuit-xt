@@ -25,6 +25,7 @@
  * https://github.com/surge-synthesizer/shortcircuit-xt
  */
 
+#include <array>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@
 #include "sample/import_support/import_filter.h"
 #include "sample/import_support/import_modulation.h"
 #include "sample/import_support/import_numeric.h"
+#include "infrastructure/filesystem_casesupport.h"
 #include "dsp/processor/processor.h"
 #include <cmath>
 
@@ -108,6 +110,11 @@ struct EXSBlock
     /** An unknown block. */
     static constexpr uint32_t TYPE_UNKNOWN = 0x08;
 
+    /** Logic keeps deleted zones, groups and samples in the file and marks them with this
+     * value in the low byte of the flags field. Newer files also set bits in the upper
+     * bytes (seen: 0x4000000B, 0xC000000B), so only the low byte is compared. */
+    static constexpr uint32_t FLAGS_DELETED = 0x0B;
+
     bool isBigEndian{true};
     uint32_t type{0};
     uint32_t size{0};
@@ -115,6 +122,10 @@ struct EXSBlock
     uint32_t flags{0};
     std::string name;
     byteData_t content;
+
+    // Deleted objects must still be kept in the zone/group/sample lists, since zones refer
+    // to groups and samples by their position in the file.
+    bool isDeleted() const { return (flags & 0xFF) == FLAGS_DELETED; }
 
     bool read(std::ifstream &f)
     {
@@ -168,10 +179,16 @@ struct EXSObject
 
     size_t position{0};
     // Set once any read would have run past the end of the block. Truncated
-    // EXS files (or hostile ones) hit this; callers check it to drop the block
-    // rather than acting on half-parsed garbage.
+    // EXS files (or hostile ones) hit this; callers check it to ignore the block
+    // rather than acting on half-parsed garbage. Group and sample blocks are still
+    // kept as placeholders so the indices of the following blocks stay intact.
     bool overran{false};
     void resetPosition() { position = 0; }
+
+    // True if `n` more bytes are available. Unlike ensure() this doesn't latch
+    // overran, so it can be used for optional fields that only newer EXS
+    // revisions append to a block.
+    bool hasBytes(size_t n) const { return position + n <= within.content.size(); }
 
     // Guard every indexed read: returns false (and latches overran) when fewer
     // than `n` bytes remain. In release builds the old trailing asserts were
@@ -521,17 +538,26 @@ struct EXSGroup : EXSObject
         env1DecayOffset = (int)readU32();
         env1SustainOffset = (int)readU32();
         env1ReleaseOffset = (int)readU32();
-        skip(1);
 
-        releaseTrigger = readByteToInt() > 0;
-        output = readByteToInt();
-        enableByNoteValue = readByteToInt();
-
-        if (position < within.size)
+        // Everything below was appended in later EXS revisions. Group blocks come in
+        // different sizes (e.g. 72, 76 or 85..86 bytes of content in older files), so
+        // read each field only if it is present and keep the defaults otherwise.
+        if (hasBytes(2))
+        {
+            skip(1);
+            releaseTrigger = readByteToInt() > 0;
+        }
+        if (hasBytes(1))
+            output = readByteToInt();
+        if (hasBytes(1))
+            enableByNoteValue = readByteToInt();
+        if (hasBytes(8))
         {
             skip(4);
-
             roundRobinGroupPos = (int)readU32();
+        }
+        if (hasBytes(1))
+        {
             enableByType = readByteToInt();
             enableByNote = enableByType == 1;
             enableByRoundRobin = enableByType == 2;
@@ -540,15 +566,29 @@ struct EXSGroup : EXSObject
             enableByChannel = enableByType == 5;
             enableByArticulation = enableByType == 6;
             enablebyTempo = enableByType == 7;
-
+        }
+        if (hasBytes(1))
             enableByControlValue = readByteToInt();
+        if (hasBytes(2))
+        {
             enableByControlLow = readByteToInt();
             enableByControlHigh = readByteToInt();
+        }
+        if (hasBytes(2))
+        {
             startNote = readByteToInt();
             endNote = readByteToInt();
+        }
+        if (hasBytes(2))
+        {
             enableByMidiChannel = readByteToInt();
             enableByArticulationValue = readByteToInt();
         }
+
+        // In the shorter blocks (up to 86 bytes of content) the keyswitch note is
+        // stored at offset 85 instead of 75.
+        if (enableByNote && within.content.size() <= 86)
+            enableByNoteValue = enableByControlValue;
     }
 };
 
@@ -593,8 +633,15 @@ struct EXSSample : EXSObject
 
         filePath = readStringNullTerm(256);
 
-        // If not present the name from the header is used!
-        fileName = (position < within.size) ? readStringNullTerm(256) : within.name;
+        // Newer EXS revisions append a 256 byte file name. If it is missing (older,
+        // shorter blocks) or empty, the name from the block header is used.
+        fileName = within.name;
+        if (hasBytes(256))
+        {
+            auto longName = readStringNullTerm(256);
+            if (!longName.empty())
+                fileName = longName;
+        }
     }
 };
 
@@ -720,28 +767,25 @@ EXSInfo parseEXS(const fs::path &p)
         break;
         case EXSBlock::TYPE_GROUP:
         {
+            // Zones refer to groups by index, so truncated (and deleted) groups are kept
+            // as placeholders; dropping them would shift all following groups.
             auto g = EXSGroup(block);
             if (g.overran)
             {
-                SCLOG_IF(sampleCompoundParsers, "Skipping truncated EXS group block");
+                SCLOG_IF(sampleCompoundParsers, "Truncated EXS group block, keeping placeholder");
             }
-            else
-            {
-                groups.push_back(std::move(g));
-            }
+            groups.push_back(std::move(g));
         }
         break;
         case EXSBlock::TYPE_SAMPLE:
         {
+            // Same for samples: keep truncated blocks so sample indices stay intact.
             auto s = EXSSample(block);
             if (s.overran)
             {
-                SCLOG_IF(sampleCompoundParsers, "Skipping truncated EXS sample block");
+                SCLOG_IF(sampleCompoundParsers, "Truncated EXS sample block, keeping placeholder");
             }
-            else
-            {
-                samples.push_back(std::move(s));
-            }
+            samples.push_back(std::move(s));
         }
         break;
         case EXSBlock::TYPE_PARAMS:
@@ -772,9 +816,19 @@ std::vector<EXSCompoundElement> getEXSCompoundElements(const fs::path &p)
     int idx = 0;
     for (const auto &s : info.samples)
     {
-        res.push_back({s.within.name, idx++});
+        // Skip deleted and truncated samples, but keep counting so the index still
+        // matches the position used by loadSampleFromEXS.
+        if (!s.within.isDeleted() && !s.overran)
+            res.push_back({s.within.name, idx});
+        idx++;
     }
     return res;
+}
+
+// the stored absolute path, then beside the .exs for instruments moved between machines
+static std::array<fs::path, 2> sampleCandidates(const fs::path &exsPath, const EXSSample &s)
+{
+    return {fs::path{s.filePath} / s.fileName, exsPath.parent_path() / s.fileName};
 }
 
 std::optional<scxt::SampleID> loadSampleFromEXS(const fs::path &p, int sampleIndex,
@@ -785,8 +839,17 @@ std::optional<scxt::SampleID> loadSampleFromEXS(const fs::path &p, int sampleInd
         return std::nullopt;
 
     auto &s = info.samples[sampleIndex];
-    auto sp = fs::path{s.filePath} / s.fileName;
-    return sm->loadSampleByPath(sp);
+    if (s.within.isDeleted() || s.overran)
+        return std::nullopt;
+
+    auto candidates = sampleCandidates(p, s);
+    for (const auto &c : candidates)
+    {
+        if (auto onDisk = infrastructure::caseInsensitiveResolve(c))
+            return sm->loadSampleByPath(*onDisk);
+    }
+    // a miss keeps the stored path so the load still reports it
+    return sm->loadSampleByPath(candidates[0]);
 }
 
 // Holds dedup state for EXS mod-slot warnings across all zones of one import.
@@ -1016,17 +1079,26 @@ bool importEXS(const fs::path &p, engine::Engine &e)
     std::vector<int> groupIndexByOrder;
     std::vector<SampleID> sampleIDByOrder;
 
-    // EXS files store an absolute path captured when the patch was saved. When
-    // the patch is moved between machines that path won't resolve, so we also
-    // try the sample filename relative to the .exs's own directory.
-    auto exsDir = p.parent_path();
     // Push a SampleID for every EXS sample so downstream zone lookups by
     // index stay in range. Failed loads become an invalid SampleID (and a
     // raised error); zones that reference them will skip with a clear error.
     for (auto &s : info.samples)
     {
-        auto absolutePath = fs::path{s.filePath} / s.fileName;
-        auto siblingPath = exsDir / s.fileName;
+        // Deleted and truncated samples keep their slot (invalid SampleID) so the
+        // indices of the following samples stay intact.
+        if (s.within.isDeleted())
+        {
+            sampleIDByOrder.push_back(SampleID{});
+            continue;
+        }
+        if (s.overran)
+        {
+            ctx.raise("EXS Sample Skipped", "Sample block '" + s.within.name + "' is truncated");
+            sampleIDByOrder.push_back(SampleID{});
+            continue;
+        }
+
+        auto [absolutePath, siblingPath] = sampleCandidates(p, s);
         if (auto lsid = ctx.loadSampleFromDisk({absolutePath, siblingPath}))
         {
             sampleIDByOrder.push_back(*lsid);
@@ -1046,6 +1118,16 @@ bool importEXS(const fs::path &p, engine::Engine &e)
     int maxExclusive = 0;
     for (auto &g : info.groups)
     {
+        // Deleted and truncated groups keep their slot as -1 so the indices stay
+        // aligned. Zones pointing to them are treated like ungrouped zones below.
+        if (g.within.isDeleted() || g.overran)
+        {
+            if (g.overran && !g.within.isDeleted())
+                ctx.raise("EXS Group Skipped", "Group block '" + g.within.name + "' is truncated");
+            groupIndexByOrder.push_back(-1);
+            continue;
+        }
+
         int scxtGid = ctx.addGroup(g.within.name);
         groupIndexByOrder.push_back(scxtGid);
 
@@ -1119,6 +1201,8 @@ bool importEXS(const fs::path &p, engine::Engine &e)
     {
         for (int gid : groupIndexByOrder)
         {
+            if (gid < 0)
+                continue; // deleted or truncated group
             auto &grp = *ctx.getPart().getGroup(gid);
             grp.outputInfo.pbUp = globalPbUp;
             grp.outputInfo.pbDown = globalPbDown;
@@ -1259,6 +1343,10 @@ bool importEXS(const fs::path &p, engine::Engine &e)
             exssi = zoneOrdinal;
         ++zoneOrdinal;
 
+        // Deleted zones stay in the file, but Logic doesn't play them.
+        if (z.within.isDeleted())
+            continue;
+
         int gi;
         if (exsgi == -1)
         {
@@ -1269,6 +1357,12 @@ bool importEXS(const fs::path &p, engine::Engine &e)
             ctx.raise("EXS Zone Skipped",
                       "Zone references out-of-bounds group index " + std::to_string(exsgi));
             continue;
+        }
+        else if (groupIndexByOrder[exsgi] < 0)
+        {
+            // Deleted or truncated group. Logic normally resets the zones of a deleted
+            // group to -1, so this is rare; treat the zone as ungrouped.
+            gi = fallbackGroup();
         }
         else
         {
@@ -1291,7 +1385,8 @@ bool importEXS(const fs::path &p, engine::Engine &e)
         // Group-dependent config only applies when the zone references a real
         // EXS group; fallback-group zones (exsgi == -1) have no per-group
         // clamps or round-robin flags to honor.
-        const EXSGroup *exsGroupPtr = (exsgi >= 0) ? &info.groups[exsgi] : nullptr;
+        const EXSGroup *exsGroupPtr =
+            (exsgi >= 0 && groupIndexByOrder[exsgi] >= 0) ? &info.groups[exsgi] : nullptr;
 
         // EXS round-robin: groups flagged with enableByRoundRobin form a
         // sequence keyed by roundRobinGroupPos (-1, 0, 1, …). Each "position"

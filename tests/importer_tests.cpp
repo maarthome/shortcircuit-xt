@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,7 @@
 #include "engine/zone.h"
 #include "modulation/voice_matrix.h"
 #include "patch_io/patch_io.h"
+#include "sample/exs_support/exs_import.h"
 
 #ifndef SCXT_TEST_SOURCE_DIR
 #define SCXT_TEST_SOURCE_DIR ""
@@ -355,6 +357,40 @@ TEST_CASE("Import AKAI fixture", "[importer]")
     CHECK(anyMappedRange);
 }
 
+TEST_CASE("Import AKAI stacks program, keygroup and zone tune", "[importer]")
+{
+    // POWER SECT S with tune bytes set; program tune is +1 semi -25 cents
+    auto p = fixturePath("akai_s6k/TUNED SECT S.AKP");
+    INFO("fixture=" << p.string());
+    REQUIRE(fs::exists(p));
+
+    ImporterFixture f;
+    f.loadSample(p);
+
+    // keyed by each keygroup's low key
+    std::map<int, float> expected{
+        {24, -2.f - 0.10f + 0.75f},  // keygroup -2 semi -10 cents
+        {42, 3.f + 0.20f + 0.75f},   // zone +3 semi +20 cents
+        {54, 0.75f},                 // keygroup +1/+40 cancels zone -1/-40
+        {66, -36.f - 0.50f + 0.75f}, // keygroup at the bottom of its range
+        {78, 0.75f},
+        {90, 0.75f},
+    };
+
+    std::map<int, float> got;
+    for (auto &g : f.part0().getGroups())
+        for (auto &z : g->getZones())
+            got[z->mapping.keyboardRange.keyStart] = z->mapping.pitchOffset;
+
+    REQUIRE(got.size() == expected.size());
+    for (auto &[key, offset] : expected)
+    {
+        INFO("keyStart=" << key);
+        REQUIRE(got.count(key) == 1);
+        CHECK(got[key] == Approx(offset).margin(1e-4));
+    }
+}
+
 // Skipped when the Logic Sampler Instruments aren't installed (e.g. on CI or a
 // machine without Logic). When the file IS present, this test exercises the
 // EXS importer against a known crashy patch — the referenced AIFFs (e.g.
@@ -418,6 +454,113 @@ TEST_CASE("Import EXS fixture", "[importer]")
         for (auto &z : g->getZones())
             CHECK(z->mapping.pbUseGroup);
     }
+}
+
+namespace
+{
+struct ExsZoneView
+{
+    std::string group;
+    int keyStart, keyEnd;
+};
+
+std::vector<ExsZoneView> exsZoneViews(scxt::engine::Part &part)
+{
+    std::vector<ExsZoneView> res;
+    for (auto &g : part.getGroups())
+        for (auto &z : g->getZones())
+            res.push_back(
+                {g->name, z->mapping.keyboardRange.keyStart, z->mapping.keyboardRange.keyEnd});
+    std::sort(res.begin(), res.end(), [](auto &a, auto &b) { return a.keyStart < b.keyStart; });
+    return res;
+}
+} // namespace
+
+// deleted zones and groups stay in the file and keep their index slots
+TEST_CASE("Import EXS skips deleted objects", "[importer]")
+{
+    auto p = fixturePath("exs/synthetic/deleted-objects.exs");
+    INFO("fixture=" << p.string());
+    REQUIRE(fs::exists(p));
+
+    ImporterFixture f;
+    f.loadSample(p);
+
+    auto &part = f.part0();
+    REQUIRE(part.getGroups().size() == 2);
+    CHECK(part.getGroups()[0]->name == "Group Normal");
+    CHECK(part.getGroups()[1]->name == "Group Normal 2");
+
+    auto zones = exsZoneViews(part);
+    REQUIRE(zones.size() == 2);
+    CHECK(zones[0].group == "Group Normal");
+    CHECK(zones[0].keyStart == 0);
+    CHECK(zones[0].keyEnd == 59);
+    CHECK(zones[1].group == "Group Normal 2");
+    CHECK(zones[1].keyStart == 60);
+    CHECK(zones[1].keyEnd == 127);
+
+    auto elements = scxt::exs_support::getEXSCompoundElements(p);
+    REQUIRE(elements.size() == 2);
+    CHECK(elements[0].sampleIndex == 0);
+    CHECK(elements[1].sampleIndex == 1);
+}
+
+// the stored /Samples/Synthetic path never exists, so these load from beside the .exs
+TEST_CASE("Single EXS sample loads from beside the exs", "[importer]")
+{
+    auto p = fixturePath("exs/synthetic/deleted-objects.exs");
+    INFO("fixture=" << p.string());
+    REQUIRE(fs::exists(p));
+    REQUIRE(!fs::exists("/Samples/Synthetic/A.wav"));
+
+    scxt::engine::Engine eng;
+    // loadSampleByPath asserts it is on the serial thread; we are the only thread
+    auto bypass = eng.getMessageController()->threadingChecker.bypassChecksInScope();
+    auto &sm = *eng.getSampleManager();
+
+    auto sid = scxt::exs_support::loadSampleFromEXS(p, 0, &sm);
+    REQUIRE(sid.has_value());
+    auto smp = sm.getSample(*sid);
+    REQUIRE(smp);
+    CHECK(fs::equivalent(smp->getPath(), p.parent_path() / "A.wav"));
+
+    // restoring a patch goes through the file address
+    auto addr =
+        scxt::sample::Sample::SampleFileAddress{scxt::sample::Sample::EXS_FILE, p, "", -1, -1, 1};
+    auto rid = sm.loadSampleByFileAddress(addr, scxt::SampleID{});
+    REQUIRE(rid.has_value());
+    auto rsmp = sm.getSample(*rid);
+    REQUIRE(rsmp);
+    CHECK(fs::equivalent(rsmp->getPath(), p.parent_path() / "B.wav"));
+}
+
+// older big endian files carry 72 byte group blocks, which used to drop every zone
+TEST_CASE("Import EXS short big endian group block", "[importer]")
+{
+    auto p = fixturePath("exs/synthetic/short-group-bigendian.exs");
+    INFO("fixture=" << p.string());
+    REQUIRE(fs::exists(p));
+
+    ImporterFixture f;
+    f.loadSample(p);
+
+    auto &part = f.part0();
+    REQUIRE(part.getGroups().size() == 1);
+    CHECK(part.getGroups()[0]->name == "Group Short");
+
+    auto zones = exsZoneViews(part);
+    REQUIRE(zones.size() == 2);
+    CHECK(zones[0].keyStart == 0);
+    CHECK(zones[0].keyEnd == 63);
+    CHECK(zones[1].keyStart == 64);
+    CHECK(zones[1].keyEnd == 127);
+    for (auto &g : part.getGroups())
+        for (auto &z : g->getZones())
+        {
+            CHECK(z->mapping.velocityRange.velStart == 1);
+            CHECK(z->mapping.velocityRange.velEnd == 127);
+        }
 }
 
 TEST_CASE("Import multisample fixture", "[importer]")

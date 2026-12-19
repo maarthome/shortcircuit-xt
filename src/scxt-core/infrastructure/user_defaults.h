@@ -42,7 +42,7 @@ enum DefaultKeys
     showKnobs,
     colormapId,
     colormapPathIfFile,
-    welcomeScreenSeen,
+    welcomeHash,
     playModeExpanded,
     partSidebarPartExpanded,
     browserAutoPreviewEnabled,
@@ -57,6 +57,8 @@ enum DefaultKeys
     zoneEditsInGroupMode,
     moveRootKeyWithZone,
     menuSize,
+    showZoneTable,
+    announceNavigation,
 
     nKeys // must be last K?
 };
@@ -80,8 +82,8 @@ inline std::string defaultKeyToString(DefaultKeys k)
         return "invertScroll";
     case showKnobs:
         return "showKnobs";
-    case welcomeScreenSeen:
-        return "welcomeScreenSeen";
+    case welcomeHash:
+        return "welcomeHash";
     case playModeExpanded:
         return "playModeExpanded";
     case partSidebarPartExpanded:
@@ -110,6 +112,10 @@ inline std::string defaultKeyToString(DefaultKeys k)
         return "moveRootKeyWithZone";
     case menuSize:
         return "menuSize";
+    case showZoneTable:
+        return "showZoneTable";
+    case announceNavigation:
+        return "announceNavigation";
     default:
         std::terminate(); // for now
     }

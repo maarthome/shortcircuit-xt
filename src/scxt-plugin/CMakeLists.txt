@@ -6,6 +6,7 @@ add_library(${PROJECT_NAME} STATIC
         app/editor-impl/HasEditor.cpp
         app/editor-impl/SCXTEditor.cpp
         app/editor-impl/SCXTEditorMenus.cpp
+        app/editor-impl/SCXTEditorAccessibility.cpp
         app/editor-impl/SCXTEditorResponseHandlers.cpp
         app/editor-impl/SCXTEditorDataCache.cpp
         app/editor-impl/KeyBindings.cpp
@@ -100,6 +101,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
         JUCE_STANDALONE_APPLICATION=0
         JUCE_USE_CURL=0
         JUCE_WEB_BROWSER=0
+        "$<$<CONFIG:Debug>:SCXT_DEV_RESOURCES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../../resources\">"
         )
 
 target_include_directories(${PROJECT_NAME} PUBLIC .)

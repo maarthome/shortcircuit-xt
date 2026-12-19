@@ -43,6 +43,7 @@ add_executable(scxt-test
 		undo_tests.cpp
 		startup_patch_tests.cpp
 		importer_tests.cpp
+		akai_import_tests.cpp
 		multisample_import_tests.cpp
 		sfz_rand_import_tests.cpp
 		sfz_opcode_import_tests.cpp
@@ -67,6 +68,7 @@ add_executable(scxt-test
 		zone_bound_edit_tests.cpp
 		fx_slot_drag_tests.cpp
 		mapping_selection_tests.cpp
+		zone_mapping_summary_tests.cpp
 		delete_selection_tests.cpp
 		mapping_drop_geometry_tests.cpp
 		automap_tests.cpp
@@ -76,6 +78,7 @@ add_executable(scxt-test
 		voice_oversampling_tests.cpp
 		voice_display_tests.cpp
 		file_map_view_tests.cpp
+		filesystem_casesupport_tests.cpp
 		extension_guarantee_tests.cpp
 		browser_db_tests.cpp
 		ram_usage_tests.cpp
