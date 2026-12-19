@@ -21,7 +21,7 @@ use it. The technical file list is in [`MY_CHANGES.md`](../MY_CHANGES.md).
 | **MOD panel** (modgui) | A 1650 × 1010 panel for MOD-UI on the pi-Stomp that mirrors Shortcircuit's group editor (see chapter 4). |
 | **Bridge** `scxt_bridge.cpp` | Turns panel edits into the same engine messages Shortcircuit's own editor sends, and reads the engine back every 200 ms so the panel follows presets, loads and the editor. |
 | **X11 editor** | The full Shortcircuit editor as LV2 UI for Zynthian (over VNC), jalv and Carla. MOD cannot show it; it uses the panel instead. |
-| **Build script** `build_scxt.sh` | Installs dependencies, builds, shows a progress line, packages (`.deb`), deploys to the pi-Stomp or the Zynthian, copies instruments. |
+| **Build script** `build-shortcircuit-xt.sh` | Installs dependencies, builds, shows a progress line, packages (`.deb`), deploys to the pi-Stomp or the Zynthian, copies instruments. |
 | **Zynthian widget** `zynthian/ShortcircuitXT-zyngui.lv2` | Knob names and control pages follow the macro names of the loaded preset. |
 | **`generate_ttl.sh`** | Writes fixed macro names into the bundle's `.ttl` from a saved state (for hosts without the widget). |
 | **AKP group names** | Shortcircuit's AKP importer named every group "AKP Group 0"; groups are now named after the `.akp` file. |
@@ -38,7 +38,7 @@ All commands run on the **dev Pi 5**. The pi-Stomp is `pistomp@pistomp.local`.
 cd ~/git
 git clone -b My_Changes https://github.com/maarthome/shortcircuit-xt.git
 cd shortcircuit-xt
-JOBS=4 ./build_scxt.sh
+JOBS=4 ./build-shortcircuit-xt.sh
 ```
 
 The first build takes hours (later builds only recompile what changed). It adds a temporary 6 GB
@@ -57,7 +57,7 @@ Every time there are changes:
 ```bash
 cd ~/git/shortcircuit-xt
 git pull
-JOBS=4 PISTOMP=pistomp@pistomp.local ./build_scxt.sh --deploy --no-deps
+JOBS=4 ./deploy-shortcircuit-xt.sh --pistomp
 ```
 
 This copies the bundle to `~/.lv2` on the pi-Stomp and restarts mod-host and mod-ui. Reload the
@@ -67,7 +67,7 @@ MOD web page afterwards so the new panel is used.
 
 ```bash
 cd ~/git/shortcircuit-xt
-JOBS=4 PISTOMP=pistomp@pistomp.local ./build_scxt.sh --deploy --no-deps --instruments ~/instruments
+JOBS=4 ./deploy-shortcircuit-xt.sh --pistomp --instruments ~/instruments
 ```
 
 They land in `/home/pistomp/.local/share/ShortCircuit-XT/` (the panel's **Instruments** folder).
@@ -79,7 +79,7 @@ Debian package for the pi-Stomp:
 
 ```bash
 cd ~/git/shortcircuit-xt
-JOBS=4 ./build_scxt.sh --deb --lv2-dir /home/pistomp/.lv2
+JOBS=4 DEB_LV2_DIR=/home/pistomp/.lv2 ./build-shortcircuit-xt.sh --deb
 scp dist/shortcircuit-xt-lv2_*.deb pistomp@pistomp.local:
 ssh -t pistomp@pistomp.local 'sudo apt install ./shortcircuit-xt-lv2_*.deb'
 ```
@@ -88,7 +88,7 @@ Zynthian (with the widget; enable "Shortcircuit XT" once in webconf › Software
 
 ```bash
 cd ~/git/shortcircuit-xt
-JOBS=4 ./build_scxt.sh --zynthian
+JOBS=4 ./deploy-shortcircuit-xt.sh --zynthian
 ```
 
 ### 2.5 Build options
@@ -346,7 +346,7 @@ Main files:
 | `src/clients/lv2/clap2lv2_ttl.cpp` | writes the `.ttl` files |
 | `mod/modgui/javascript-shortcircuit-xt.js` | the panel |
 | `mod/modgui/stylesheet-shortcircuit-xt.css` | the panel's look |
-| `build_scxt.sh` | build / deploy |
+| `build-shortcircuit-xt.sh` | build / deploy |
 
 ---
 
@@ -369,7 +369,7 @@ ssh pistomp@pistomp.local 'sudo systemctl restart mod-host mod-ui'
 Check the bundle on the dev Pi:
 
 ```bash
-LV2_PATH=~/git/shortcircuit-xt/dist-linux-aarch64 lv2ls
+LV2_PATH=~/git/maarthome/shortcircuit-xt/dist-linux-aarch64-a76 lv2ls
 ```
 
 ---

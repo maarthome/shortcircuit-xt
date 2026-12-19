@@ -4,7 +4,7 @@
 #                   knobs get the macro names you gave them in Shortcircuit XT.
 #
 # Works on the Pi (in the repository) and on the Zynthian (inside the
-# installed bundle, where build_scxt.sh also puts a copy of this script).
+# installed bundle, where build-shortcircuit-xt.sh also puts a copy of this script).
 #
 # The LV2 plugin writes its current setup to
 #   ~/.local/share/shortcircuit-xt-lv2/last-state.scxtstate
@@ -16,7 +16,7 @@
 #
 # Options (environment variables):
 #   BUNDLE=dir       the .lv2 bundle to update (default: the bundle this
-#                    script is in, else dist-linux-aarch64/ShortcircuitXT.lv2)
+#                    script is in, else dist-linux-aarch64-a76/ShortcircuitXT.lv2)
 #   FULL_NAMES=1     keep "P1 M1 - Cutoff" instead of just "Cutoff"
 #   MAX_PARAMS=n     number of macro knobs to expose (default: same as now)
 #
@@ -28,7 +28,14 @@ if [ -z "${BUNDLE:-}" ]; then
     if [ -f "$HERE/scxt_lv2.so" ]; then
         BUNDLE="$HERE"
     else
-        BUNDLE="$HERE/dist-linux-aarch64/ShortcircuitXT.lv2"
+        # In the repository: the first per-tuning bundle that exists
+        for t in a76 a72 generic; do
+            if [ -f "$HERE/dist-linux-aarch64-$t/ShortcircuitXT.lv2/scxt_lv2.so" ]; then
+                BUNDLE="$HERE/dist-linux-aarch64-$t/ShortcircuitXT.lv2"
+                break
+            fi
+        done
+        BUNDLE="${BUNDLE:-$HERE/dist-linux-aarch64-a76/ShortcircuitXT.lv2}"
     fi
 fi
 STATE="${1:-$HOME/.local/share/shortcircuit-xt-lv2/last-state.scxtstate}"

@@ -40,7 +40,7 @@ The `ShortcircuitXT.lv2` bundle contains:
 On the Pi 5, from the repository root (see `MY_CHANGES.md` for all options):
 
 ```bash
-JOBS=4 ./build_scxt.sh
+JOBS=4 ./build-shortcircuit-xt.sh
 ```
 
-The bundle ends up in `dist-linux-aarch64/ShortcircuitXT.lv2`.
+The bundle ends up in `dist-linux-aarch64-a76/ShortcircuitXT.lv2`.

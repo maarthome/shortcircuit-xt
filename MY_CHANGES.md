@@ -18,7 +18,7 @@ Raspberry Pi 5 (aarch64, Debian trixie), used on a pi-Stomp (MOD) and a Zynthian
 | `src/clients/lv2/clap2lv2_ttl.cpp` | `scxt-lv2-ttl`: writes the bundle's `.ttl` files from the plugin's own knob list |
 | `src/clients/lv2/CMakeLists.txt` | targets `scxt_lv2` and `scxt-lv2-ttl` |
 | `src/clients/lv2/README.md` | technical description |
-| `build_scxt.sh` | build, package and install script for the Pi 5 |
+| `build-shortcircuit-xt.sh` | build, package and install script for the Pi 5 |
 | `generate_ttl.sh` | rewrite the knob names from a saved state |
 | `zynthian/ShortcircuitXT-zyngui.lv2/` | Zynthian widget: knob names and pages follow the loaded preset |
 | `zynthian/scxt_macro_names.py` | older tool: fixed knob names from all Zynthian presets |
@@ -136,11 +136,11 @@ First time:
 cd ~/git
 git clone -b My_Changes https://github.com/maarthome/shortcircuit-xt.git
 cd shortcircuit-xt
-JOBS=4 ./build_scxt.sh
+JOBS=4 ./build-shortcircuit-xt.sh
 ```
 
 The script installs the build packages, updates the submodules, adds a temporary 6 GB swap file,
-builds and assembles `dist-linux-aarch64/ShortcircuitXT.lv2`. While compiling it shows one line
+builds and assembles `dist-linux-aarch64-a76/ShortcircuitXT.lv2`. While compiling it shows one line
 with the percentage, the step count and an estimate of the time left; the compiler output goes to
 `ignore/build-pi.log` (on an error the script shows the error lines and the end of that log). The first build takes hours; later
 builds only recompile what changed.
@@ -156,7 +156,7 @@ builds only recompile what changed.
 | `--deb` | also make `dist/shortcircuit-xt-lv2_<version>_arm64.deb` |
 | `--deb-only` | only make the `.deb` from the last build |
 | `--instruments DIR` | copy the instruments in DIR (sfz, samples, subfolders) to the pi-Stomp's `~/.local/share/ShortCircuit-XT` (with `--deploy`) or into the `.deb` as `/usr/share/ShortCircuit-XT` (with `--deb`) — next to Surge's `~/.local/share/surge-xt` |
-| `--with-clap` | also build the plain CLAP (`dist-linux-aarch64/Shortcircuit XT.clap`) |
+| `--with-clap` | also build the plain CLAP (`dist-linux-aarch64-a76/Shortcircuit XT.clap`) |
 | `JOBS=n` | parallel compile jobs |
 | `VERBOSE=1` | show all compiler output instead of the progress line (the full output is always in `ignore/build-pi.log`) |
 | `SWAP_GB=n` | temporary swap size (default 6, 0 = none) |
@@ -168,7 +168,7 @@ From the dev Pi 5 (once: `ssh-copy-id pistomp@pistomp.local`):
 
 ```bash
 cd ~/git/shortcircuit-xt
-JOBS=4 PISTOMP=pistomp@pistomp.local ./build_scxt.sh --deploy
+JOBS=4 ./deploy-shortcircuit-xt.sh --pistomp
 ```
 
 This copies the bundle to `~/.lv2` on the pi-Stomp and restarts mod-host and mod-ui. Then add
@@ -186,13 +186,13 @@ Instruments for the panel's instrument browser live on the pi-Stomp in
 folder of instruments there from the dev Pi:
 
 ```bash
-JOBS=4 PISTOMP=pistomp@pistomp.local ./build_scxt.sh --deploy --instruments ~/instruments
+JOBS=4 ./deploy-shortcircuit-xt.sh --pistomp --instruments ~/instruments
 ```
 
 With a package instead:
 
 ```bash
-JOBS=4 ./build_scxt.sh --deb --lv2-dir /home/pistomp/.lv2
+JOBS=4 DEB_LV2_DIR=/home/pistomp/.lv2 ./build-shortcircuit-xt.sh --deb
 scp dist/shortcircuit-xt-lv2_*.deb pistomp@pistomp.local:
 ssh -t pistomp@pistomp.local 'sudo apt install ./shortcircuit-xt-lv2_*.deb'
 ```
@@ -201,7 +201,7 @@ ssh -t pistomp@pistomp.local 'sudo apt install ./shortcircuit-xt-lv2_*.deb'
 
 ```bash
 cd ~/git/shortcircuit-xt
-JOBS=4 ./build_scxt.sh --zynthian
+JOBS=4 ./deploy-shortcircuit-xt.sh --zynthian
 ```
 
 This copies `ShortcircuitXT.lv2` and the widget `ShortcircuitXT-zyngui.lv2` to
@@ -231,14 +231,14 @@ git push origin My_Changes
 git push origin upstream/main:main
 ```
 
-Then rebuild (`JOBS=4 ./build_scxt.sh ...`). The only upstream file this branch changes is
+Then rebuild (`JOBS=4 ./build-shortcircuit-xt.sh ...`). The only upstream file this branch changes is
 `src/clients/CMakeLists.txt` (a few lines at the end), so merges rarely conflict. After a merge,
 check `src/scxt-plugin/clap/` for changes in how the plugin talks to its host.
 
 ## Troubleshooting
 
 - Plugin not listed: check the bundle on the dev Pi with
-  `LV2_PATH=~/git/shortcircuit-xt/dist-linux-aarch64 lv2ls`.
+  `LV2_PATH=~/git/maarthome/shortcircuit-xt/dist-linux-aarch64-a76 lv2ls`.
 - pi-Stomp: restart MOD after installing (`sudo systemctl restart mod-host mod-ui`); the build
   script does this with `--deploy`.
 - Zynthian log:
@@ -265,7 +265,7 @@ Install on the pi-Stomp (from the dev Pi 5, once; needs `sudo apt install xvfb x
 matchbox-window-manager` on the pi-Stomp, not `jackd2`):
 
 ```
-JOBS=4 PISTOMP=pistomp@pistomp.local ./build_scxt.sh --deploy --no-deps --x11
+JOBS=4 ./deploy-shortcircuit-xt.sh --pistomp --x11
 ```
 
 Limits: with several Shortcircuit XT in one pedalboard they all follow the window; a copy takes a moment and
@@ -273,6 +273,6 @@ restarts sounding notes; debug with `SCXT_SYNC_DEBUG=1`; helper log in `/tmp/scx
 
 ## Build tuned for the Raspberry Pi 5
 
-`build_scxt.sh` compiles with `-mcpu=cortex-a76` by default (checked first that the compiler accepts it). The
+`build-shortcircuit-xt.sh` compiles with `-mcpu=cortex-a76` by default (checked first that the compiler accepts it). The
 result does not run on a Pi 4. `--no-tune` (or `TUNE_PI5=0`) builds generic code; with `--zynthian` or `--deb` the
 build is generic unless `TUNE_PI5=1` is set. The first tuned build recompiles everything.

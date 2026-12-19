@@ -31,3 +31,5 @@ CLAUDE.md
 .windsurfrules
 GEMINI.md
 claude-plans/
+dist-linux-aarch64-*/
+dist/
