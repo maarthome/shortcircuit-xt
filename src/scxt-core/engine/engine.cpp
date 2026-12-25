@@ -71,6 +71,7 @@
 #include "SF.h"
 
 #include <filesystem>
+#include <iostream>
 #include <mutex>
 #include "messaging/client/client_serial.h"
 #include "feature_enums.h"
@@ -227,7 +228,10 @@ Engine::~Engine()
     for (auto &part : *getPatch())
     {
         part->clearGroups();
+        for (auto &fx : part->partEffects)
+            fx.reset();
     }
+    getPatch()->busses.initialize();
 }
 
 thread_local bool Engine::isFullEngineUnstream{false};
@@ -487,6 +491,8 @@ bool Engine::processAudio()
                 itm.numSamples = ns;
                 itm.midiNote = v->originalMidiKey;
                 itm.midiChannel = v->channel;
+                itm.velocity = VelocityRange::fromFloat(v->velocity);
+                itm.voiceCreationId = v->voiceCreationId;
                 itm.gated = v->isGated;
             }
             else
@@ -608,7 +614,7 @@ void Engine::drainSerialToEngineQueue()
 
 void Engine::assertActiveVoiceCount()
 {
-    uint32_t res{0};
+    [[maybe_unused]] uint32_t res{0};
     for (const auto v : voices)
     {
         if (v)
@@ -883,8 +889,7 @@ void Engine::loadCompoundElementIntoSelectedPartAndGroup(const sample::compound:
         {
             // TODO ok this refresh and restart is a bit unsatisfactory
             messageController->stopAudioThreadThenRunOnSerial([this, p](const auto &) {
-                auto res =
-                    sf2_support::importSF2(p.sampleAddress.path, *this, p.sampleAddress.preset);
+                sf2_support::importSF2(p.sampleAddress.path, *this, p.sampleAddress.preset);
                 messageController->restartAudioThreadFromSerial();
                 serializationSendToClient(messaging::client::s2c_send_pgz_structure,
                                           getPartGroupZoneStructure(), *messageController);
@@ -907,8 +912,7 @@ void Engine::loadCompoundElementIntoSelectedPartAndGroup(const sample::compound:
         if (extensionMatches(p.sampleAddress.path, ".gig"))
         {
             messageController->stopAudioThreadThenRunOnSerial([this, p](const auto &) {
-                auto res =
-                    gig_support::importGIG(p.sampleAddress.path, *this, p.sampleAddress.preset);
+                gig_support::importGIG(p.sampleAddress.path, *this, p.sampleAddress.preset);
                 messageController->restartAudioThreadFromSerial();
                 serializationSendToClient(messaging::client::s2c_send_pgz_structure,
                                           getPartGroupZoneStructure(), *messageController);
@@ -918,7 +922,7 @@ void Engine::loadCompoundElementIntoSelectedPartAndGroup(const sample::compound:
         if (extensionMatches(p.sampleAddress.path, ".akp"))
         {
             messageController->stopAudioThreadThenRunOnSerial([this, p](const auto &) {
-                auto res = akai_support::importAKP(p.sampleAddress.path, *this);
+                akai_support::importAKP(p.sampleAddress.path, *this);
                 messageController->restartAudioThreadFromSerial();
                 serializationSendToClient(messaging::client::s2c_send_pgz_structure,
                                           getPartGroupZoneStructure(), *messageController);
@@ -1966,6 +1970,18 @@ void Engine::onTransportUpdated()
     sharedUIMemoryState.transportDisplay.timepos = transport.timeInBeats;
 }
 
+// no home directory (a service with no HOME and no account): keep user data in a temp folder
+static fs::path noHomeFolder(const char *why)
+{
+    static const fs::path folder = [why] {
+        auto f = sst::plugininfra::paths::createTemporaryDirectory("ShortcircuitXT");
+        std::cerr << "Shortcircuit XT: " << why << ". Keeping user data in " << f.u8string()
+                  << " until it is cleared." << std::endl;
+        return f;
+    }();
+    return folder;
+}
+
 std::optional<fs::path> Engine::setupUserStorageDirectory()
 {
     auto installPath = sst::plugininfra::paths::sharedLibraryBinaryPath().parent_path();
@@ -2010,6 +2026,10 @@ std::optional<fs::path> Engine::setupUserStorageDirectory()
     }
     catch (const fs::filesystem_error &e)
     {
+    }
+    catch (const std::runtime_error &e)
+    {
+        return noHomeFolder(e.what());
     }
 
     try
@@ -2146,6 +2166,12 @@ void Engine::clearAll(bool alsoPurge)
 
     if (alsoPurge)
         sampleManager->purgeUnreferencedSamples();
+}
+
+void Engine::applyInitialMidiCCValues()
+{
+    for (auto &part : *patch)
+        part->applyInitialMidiCCValues();
 }
 
 void Engine::sendPartNamesToClient(int16_t part) const
@@ -2425,9 +2451,17 @@ void Engine::onPartConfigurationUpdated()
 
 void Engine::prepareToStream()
 {
+    auto &busses = getPatch()->busses;
+    busses.mainBus.mUILag.instantlySnap();
+    for (auto &b : busses.partBusses)
+        b.mUILag.instantlySnap();
+    for (auto &b : busses.auxBusses)
+        b.mUILag.instantlySnap();
+
     for (auto &part : *getPatch())
     {
         part->macroLagHandler.instantlySnap();
+        part->fxUILag.instantlySnap();
         part->externalSignalLag.snapAllActiveToTarget();
         for (auto &g : *part)
         {

@@ -25,10 +25,9 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     add_compile_options(
             $<$<BOOL:${SCXT_SANITIZE}>:-fsanitize=address>
             $<$<BOOL:${SCXT_SANITIZE}>:-fsanitize=undefined>
-            # libstdc++ in gcc 13 deprecates fs::u8path(std::string) for C++20
-            # (LWG 3840 may yet revert this). Keep the warning visible but
-            # don't fail -Werror builds over it. gcc-only; libc++/Clang is fine.
-            $<$<CXX_COMPILER_ID:GNU>:-Wno-error=deprecated-declarations>
+            # libstdc++ deprecates fs::u8path in C++20 even under -fno-char8_t, where
+            # it is the only utf-8 path constructor; libc++ only does so with char8_t
+            $<$<CXX_COMPILER_ID:GNU>:-Wno-deprecated-declarations>
             $<$<AND:$<BOOL:${SCXT_TIME_TRACE}>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-ftime-trace>
             $<$<AND:$<BOOL:${SCXT_TIME_TRACE}>,$<CXX_COMPILER_ID:Clang,AppleClang>>:-ftime-trace-granularity=50>
 
@@ -48,17 +47,12 @@ endif ()
 # Platform Specific Compile Settings
 add_library(sc-compiler-options INTERFACE)
 
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "Never want shared if not specified")
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE TRUE)
-
-if (${BUILD_SHARED_LIBS})
-    message(FATAL_ERROR "You have overriden BUILD_SHARED_LIBS to be ON. This is an unsupported configuration")
-endif()
 
 if (APPLE)
     enable_language(OBJC)
@@ -119,8 +113,7 @@ else ()
                 /utf-8
                 )
         if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            # We can set clang-cl options here if we want
-            # list(APPEND OS_COMPILE_OPTIONS )
+            list(APPEND OS_COMPILE_OPTIONS -Wno-multichar -Wno-macro-redefined -march=nehalem)
         endif()
         message(STATUS "MSVC flags are ${OS_COMPILE_OPTIONS}")
     endif ()
@@ -131,7 +124,7 @@ else ()
         add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_DEPRECATE)
     endif ()
 
-    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT MATCHES "MSVC")
         set(OS_COMPILE_OPTIONS
                 -Wno-multichar
                 -Wno-macro-redefined

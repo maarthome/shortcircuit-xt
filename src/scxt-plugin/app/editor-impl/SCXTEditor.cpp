@@ -308,6 +308,8 @@ void SCXTEditor::idle()
     if (sharedUiMemoryState.voiceDisplayStateWriteCounter != lastVoiceDisplayWriteCounter)
     {
         lastVoiceDisplayWriteCounter = sharedUiMemoryState.voiceDisplayStateWriteCounter;
+        // even hidden, so a return to the screen doesn't flash voices long since started
+        editScreen->onVoiceDisplayWritten();
         if ((headerRegion->voiceCount != sharedUiMemoryState.voiceCount) ||
             (sharedUiMemoryState.forceCount != headerRegion->forceCount))
         {
@@ -320,6 +322,9 @@ void SCXTEditor::idle()
             }
         }
     }
+
+    if (editScreen->isVisible())
+        editScreen->animateVoiceDisplay();
 
     if (sharedUiMemoryState.soundingGroupsWriteCounter != lastSoundingGroupsWriteCounter)
     {
@@ -821,7 +826,7 @@ void SCXTEditor::promptOKCancel(const std::string &title, const std::string &mes
                                 std::function<void()> onOK, std::function<void()> onCancel)
 {
     displayModalOverlay(
-        std::move(sst::jucegui::screens::AlertOrPrompt::OKCancel(title, message, onOK, onCancel)));
+        sst::jucegui::screens::AlertOrPrompt::OKCancel(title, message, onOK, onCancel));
 }
 
 void SCXTEditor::displayError(const std::string &title, const std::string &message)

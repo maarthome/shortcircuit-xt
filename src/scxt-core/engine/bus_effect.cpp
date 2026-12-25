@@ -31,6 +31,7 @@
 #include "tuning/equal.h"
 
 #include "engine/engine.h"
+#include "engine/lifted_processor_effect.h"
 
 #include "sst/effects/EffectCore.h"
 #include "sst/effects/Reverb1.h"
@@ -42,11 +43,14 @@
 #include "sst/effects/Bonsai.h"
 #include "sst/effects/TreeMonster.h"
 
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
-#pragma GCC diagnostic ignored                                                                     \
-    "-Wdeprecated-enum-float-conversion" // Ignore unused variable warnings
+#pragma GCC diagnostic ignored "-Wdeprecated-enum-float-conversion"
+#endif
 #include "sst/effects/NimbusImpl.h"
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
+#endif
 
 #include "sst/effects/RotarySpeaker.h"
 #include "sst/effects/EffectCoreDetails.h"
@@ -60,6 +64,11 @@ typedef uint8_t unimpl_t;
 template <AvailableBusEffects ft> struct BusFxImplementor
 {
     typedef unimpl_t T;
+};
+template <AvailableBusEffects ft> struct LiftedInfo
+{
+    static constexpr auto processorType{dsp::processor::proct_none};
+    static constexpr bool withMix{false};
 };
 
 struct EngineBiquadAdapter
@@ -155,7 +164,7 @@ template <BusEffectImplProvider T> struct Impl : T
     Engine *engine{nullptr};
     BusEffectStorage *pes{nullptr};
     float *values{nullptr};
-    Impl(Engine *e, BusEffectStorage *f, float *v) : engine(e), pes(f), values(v), T(e, f, v)
+    Impl(Engine *e, BusEffectStorage *f, float *v) : T(e, f, v), engine(e), pes(f), values(v)
     {
         f->streamingVersion = T::streamingVersion;
     }
@@ -175,7 +184,7 @@ template <BusEffectImplProvider T> struct Impl : T
 
     datamodel::pmd paramAt(int i) const override { return T::paramAt(i); }
 
-    size_t silentSamplesLength() override
+    size_t getSilentSamplesLength() override
     {
         if constexpr (HasSilentSamplesLength<T>)
         {
@@ -217,6 +226,51 @@ DEFINE_BUSFX(floatydelay, sst::effects::floatydelay::FloatyDelay);
 DEFINE_BUSFX(nimbus, sst::effects::nimbus::Nimbus);
 DEFINE_BUSFX(rotaryspeaker, sst::effects::rotaryspeaker::RotarySpeaker);
 DEFINE_BUSFX(bonsai, sst::effects::bonsai::Bonsai);
+
+#define DEFINE_LIFTED_BUSFX_IMPL(ABS, PROCT, SNAME, DNAME, WITHMIX, LIFTVERSION)                   \
+    namespace dtl                                                                                  \
+    {                                                                                              \
+    struct impl_##ABS : LiftedProcessorEffect                                                      \
+    {                                                                                              \
+        static constexpr const char *streamingName{SNAME};                                         \
+        static constexpr const char *displayName{DNAME};                                           \
+        static constexpr dsp::processor::ProcessorType processorType{dsp::processor::PROCT};       \
+        static constexpr bool withMix{WITHMIX};                                                    \
+        static constexpr int liftVersion{LIFTVERSION};                                             \
+        static inline const int16_t streamingVersion{                                              \
+            LiftedProcessorEffect::streamingVersionFor(processorType, liftVersion)};               \
+        static void remapParametersForStreamingVersion(int16_t from, float *const p)               \
+        {                                                                                          \
+            LiftedProcessorEffect::remapForStreamingVersion(processorType, liftVersion, withMix,   \
+                                                            from, p);                              \
+        }                                                                                          \
+        impl_##ABS(Engine *e, BusEffectStorage *s, float *)                                        \
+            : LiftedProcessorEffect(e, s, processorType, withMix)                                  \
+        {                                                                                          \
+            s->streamingVersion = streamingVersion;                                                \
+        }                                                                                          \
+    };                                                                                             \
+    template <> struct BusFxImplementor<AvailableBusEffects::ABS>                                  \
+    {                                                                                              \
+        typedef impl_##ABS T;                                                                      \
+    };                                                                                             \
+    template <> struct LiftedInfo<AvailableBusEffects::ABS>                                        \
+    {                                                                                              \
+        static constexpr auto processorType{dsp::processor::PROCT};                                \
+        static constexpr bool withMix{WITHMIX};                                                    \
+    };                                                                                             \
+    }
+
+#define DEFINE_LIFTED_BUSFX(ABS, PROCT, SNAME, DNAME)                                              \
+    DEFINE_LIFTED_BUSFX_IMPL(ABS, PROCT, SNAME, DNAME, true, 1)
+#define DEFINE_LIFTED_BUSFX_NO_MIX(ABS, PROCT, SNAME, DNAME)                                       \
+    DEFINE_LIFTED_BUSFX_IMPL(ABS, PROCT, SNAME, DNAME, false, 1)
+
+DEFINE_LIFTED_BUSFX(lifted_fastsvf, proct_CytomicSVF, "lifted-fastsvf", "Fast SVF");
+DEFINE_LIFTED_BUSFX(lifted_compressor, proct_Compressor, "lifted-compressor", "Compressor");
+DEFINE_LIFTED_BUSFX_NO_MIX(lifted_tilteq, proct_eq_tilt, "lifted-tilteq", "Tilt EQ");
+DEFINE_LIFTED_BUSFX(lifted_waveshaper, proct_fx_waveshaper, "lifted-waveshaper", "Waveshaper");
+DEFINE_LIFTED_BUSFX(lifted_tremolo, proct_Tremolo, "lifted-tremolo", "Tremolo");
 
 namespace dtl
 {
@@ -272,7 +326,34 @@ template <size_t I> std::pair<int16_t, busRemapFn_t> implGetRemap()
         return {T::streamingVersion, &T::remapParametersForStreamingVersion};
     }
 }
+template <size_t I> dsp::processor::ProcessorType implGetLiftedProcessorType()
+{
+    return LiftedInfo<(AvailableBusEffects)I>::processorType;
+}
+template <size_t I> bool implGetLiftedWithMix()
+{
+    return LiftedInfo<(AvailableBusEffects)I>::withMix;
+}
 } // namespace dtl
+
+dsp::processor::ProcessorType getLiftedProcessorType(AvailableBusEffects p)
+{
+    if (p < 0 || p > LastAvailableBusEffect)
+        return dsp::processor::proct_none;
+    return []<size_t... Is>(size_t ft, std::index_sequence<Is...>) {
+        return dtl::genericWrapper<dsp::processor::ProcessorType,
+                                   dtl::implGetLiftedProcessorType<Is>...>(ft);
+    }(p, std::make_index_sequence<(size_t)(LastAvailableBusEffect + 1)>());
+}
+
+bool getLiftedWithMix(AvailableBusEffects p)
+{
+    if (p < 0 || p > LastAvailableBusEffect)
+        return false;
+    return []<size_t... Is>(size_t ft, std::index_sequence<Is...>) {
+        return dtl::genericWrapper<bool, dtl::implGetLiftedWithMix<Is>...>(ft);
+    }(p, std::make_index_sequence<(size_t)(LastAvailableBusEffect + 1)>());
+}
 
 std::string getBusEffectStreamingName(AvailableBusEffects p)
 {

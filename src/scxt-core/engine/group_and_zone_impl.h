@@ -29,6 +29,7 @@
 #define SCXT_SRC_SCXT_CORE_ENGINE_GROUP_AND_ZONE_IMPL_H
 
 #include "group_and_zone.h"
+#include <sst/effects-shared/ParamFeatures.h>
 
 /*
  * For why this is a .h, see the comment in group_and_zone.h
@@ -39,13 +40,21 @@ namespace scxt::engine
 
 template <typename T>
 void HasGroupZoneProcessors<T>::setProcessorType(int whichProcessor,
-                                                 dsp::processor::ProcessorType type)
+                                                 dsp::processor::ProcessorType type,
+                                                 bool moveModulationByRole)
 {
+    namespace pf = sst::effects_shared::param_features;
+
     assert(asT()->getEngine() &&
            asT()->getEngine()->getMessageController()->threadingChecker.isAudioThread());
 
     auto &ps = processorStorage[whichProcessor];
     auto &pd = processorDescription[whichProcessor];
+
+    std::array<pf::Role, dsp::processor::maxProcessorFloatParams> oldRoles{};
+    for (int i = 0; i < pd.numFloatParams; ++i)
+        oldRoles[i] = pf::roleOf(pd.floatControlDescriptions[i]);
+
     ps.type = type;
 
     ps.mix = dsp::processor::getProcessorDefaultMix(type);
@@ -73,7 +82,37 @@ void HasGroupZoneProcessors<T>::setProcessorType(int whichProcessor,
         ps.streamingVersion = 0;
     }
 
+    bool moved{false};
+    if (moveModulationByRole)
+    {
+        for (auto &r : asT()->routingTable.routes)
+        {
+            if (!r.target.has_value())
+                continue;
+            auto oi = r.target->whichProcessorFPTarget(whichProcessor);
+            if (oi < 0 || oi >= dsp::processor::maxProcessorFloatParams ||
+                oldRoles[oi] == pf::Role::NONE)
+                continue;
+            for (int ni = 0; ni < pd.numFloatParams; ++ni)
+            {
+                if (pf::roleOf(pd.floatControlDescriptions[ni]) == oldRoles[oi])
+                {
+                    if (ni != oi)
+                    {
+                        r.target->setProcessorFPTargetTo(ni);
+                        moved = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // after the move, so the additive check sees the param each route now lands on
     asT()->onProcessorTypeChanged(whichProcessor, type);
+
+    if (moved)
+        asT()->onRoutingChanged();
 }
 
 template <typename T>
@@ -132,8 +171,6 @@ HasGroupZoneProcessors<T>::spawnTempProcessor(int whichProcessor,
                                               dsp::processor::ProcessorType type, uint8_t *mem,
                                               float *pfp, int *ifp, bool initFromDefaults)
 {
-    auto &tc = asT()->getEngine()->getMessageController()->threadingChecker;
-
     dsp::processor::Processor *tmpProcessor{nullptr};
 
     if (type != dsp::processor::proct_none)
@@ -201,6 +238,8 @@ bool HasGroupZoneProcessors<T>::checkOrAdjustIntConsistency(int whichProcessor, 
 
     if (intChanged)
     {
+        tmpProcessor->remapIntsForIntChange(changedIntIndex, oldIntValue, ifp);
+        memcpy(ps.intParams.data(), ifp, sizeof(ps.intParams));
         tmpProcessor->remapFloatsForIntChange(changedIntIndex, oldIntValue, pfp);
         memcpy(ps.floatParams.data(), pfp, sizeof(ps.floatParams));
     }

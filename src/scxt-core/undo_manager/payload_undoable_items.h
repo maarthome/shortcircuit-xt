@@ -135,6 +135,7 @@ template <typename Spec> struct PayloadUndoableItem : MultiSelectUndoBaseItem
         auto vals = std::move(cached);
 
         auto refresh = [sel, idx](const auto &eng) {
+            (void)idx;
             if constexpr (!SpecSkipsLeadRefresh<Spec>)
                 refreshLeadDisplay(eng, Spec::forZone);
             if constexpr (SpecHasExtraClientRefresh<Spec>)
@@ -493,6 +494,45 @@ struct GroupProcessorSpec
     }
 };
 
+// a type change can move routes by param role, so it snapshots the routes with the slot
+template <bool ForZone> struct ProcessorTypeSpec
+{
+    static constexpr bool forZone{ForZone};
+    using owner_t = std::conditional_t<ForZone, engine::Zone, engine::Group>;
+    using routes_t =
+        std::conditional_t<ForZone, decltype(voice::modulation::Matrix::RoutingTable::routes),
+                           decltype(modulation::GroupMatrix::RoutingTable::routes)>;
+    using value_t = std::tuple<dsp::processor::ProcessorStorage, routes_t>;
+    static std::string name() { return ForZone ? "Zone Processor" : "Group Processor"; }
+
+    static owner_t &owner(engine::Engine &e, const ZoneAddress &a)
+    {
+        if constexpr (ForZone)
+            return zoneAt(e, a);
+        else
+            return groupAt(e, a);
+    }
+
+    static value_t read(engine::Engine &e, const ZoneAddress &a, int32_t idx)
+    {
+        auto &o = owner(e, a);
+        return {o.processorStorage[idx], o.routingTable.routes};
+    }
+
+    static void write(engine::Engine &e, const ZoneAddress &a, int32_t idx, const value_t &v)
+    {
+        auto &o = owner(e, a);
+        o.setProcessorType(idx, std::get<0>(v).type);
+        o.processorStorage[idx] = std::get<0>(v);
+        o.setupProcessorControlDescriptions(idx, std::get<0>(v).type);
+        o.routingTable.routes = std::get<1>(v);
+        o.onRoutingChanged();
+    }
+};
+
+using ZoneProcessorTypeSpec = ProcessorTypeSpec<true>;
+using GroupProcessorTypeSpec = ProcessorTypeSpec<false>;
+
 /*
  * Swapping (or copying) processor slots also rewires the routing table, so
  * the swap snapshot carries both touched slots plus the routes. The two
@@ -621,6 +661,13 @@ struct BusSendSpec
     {
         return e.getPatch()->busses.busByAddress((engine::BusAddress)a.group).busSendStorage;
     }
+    static void write(engine::Engine &e, const ZoneAddress &a, int32_t, const value_t &v)
+    {
+        auto &b = e.getPatch()->busses.busByAddress((engine::BusAddress)a.group);
+        // a ramp left running would overwrite its field next block
+        b.mUILag.instantlySnap();
+        b.busSendStorage = v;
+    }
     static void postWrite(engine::Engine &e, const ZoneAddress &a, int32_t)
     {
         e.getPatch()->busses.busByAddress((engine::BusAddress)a.group).resetSendState();
@@ -673,8 +720,8 @@ using ZoneModRowChangeItem = PayloadUndoableItem<ZoneModRowSpec>;
 using GroupModRowChangeItem = PayloadUndoableItem<GroupModRowSpec>;
 using ZoneModTableSnapshotItem = PayloadUndoableItem<ZoneModTableSpec>;
 using GroupModTableSnapshotItem = PayloadUndoableItem<GroupModTableSpec>;
-using ZoneProcessorTypeChangeItem = PayloadUndoableItem<ZoneProcessorSpec>;
-using GroupProcessorTypeChangeItem = PayloadUndoableItem<GroupProcessorSpec>;
+using ZoneProcessorTypeChangeItem = PayloadUndoableItem<ZoneProcessorTypeSpec>;
+using GroupProcessorTypeChangeItem = PayloadUndoableItem<GroupProcessorTypeSpec>;
 
 } // namespace scxt::undo
 

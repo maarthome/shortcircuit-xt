@@ -54,6 +54,7 @@ void Part::process(Engine &e)
     float defOut alignas(16)[2][blockSize];
 
     macroLagHandler.process();
+    fxUILag.process();
     externalSignalLag.processAll();
     reconfigureGroupSolo();
 
@@ -141,7 +142,7 @@ void Part::process(Engine &e)
             if (p && partEffectStorage[idx].isActive)
             {
                 p->process(defOut[0], defOut[1]);
-                silenceMax += p->silentSamplesLength();
+                silenceMax += p->getSilentSamplesLength();
             }
             idx++;
         }
@@ -170,6 +171,21 @@ void Part::reconfigureGroupSolo()
         anySolo = anySolo || g->outputInfo.soloed;
     for (const auto &g : groups)
         g->mutedDueToSoloAway = anySolo && !g->outputInfo.soloed;
+}
+
+bool Part::hasInitialMidiCCValues() const
+{
+    for (auto v : initialMidiCCValues)
+        if (v >= 0.f)
+            return true;
+    return false;
+}
+
+void Part::applyInitialMidiCCValues()
+{
+    for (size_t cc = 0; cc < initialMidiCCValues.size(); ++cc)
+        if (initialMidiCCValues[cc] >= 0.f)
+            midiCCValues[cc] = initialMidiCCValues[cc];
 }
 
 bool Part::isActive()
@@ -344,12 +360,14 @@ void Part::swapGroups(size_t gA, size_t gB)
 
 void Part::setupOnUnstream(Engine &e)
 {
+    fxUILag.instantlySnap();
     for (int idx = 0; idx < maxEffectsPerPart; ++idx)
     {
         partEffects[idx] = createEffect(partEffectStorage[idx].type, &e, &partEffectStorage[idx]);
         if (partEffects[idx])
         {
             partEffects[idx]->init(false);
+            partEffects[idx]->cacheParamRamps();
             sendBusEffectInfoToClient(e, idx);
         }
     }
@@ -623,9 +641,13 @@ partKeySwitchDisplay_t Part::keySwitchDisplay() const
 void Part::setBusEffectType(Engine &e, int idx, AvailableBusEffects t)
 {
     assert(idx >= 0 && idx < maxEffectsPerPart);
+    fxUILag.instantlySnap();
     partEffects[idx] = createEffect(t, &e, &partEffectStorage[idx]);
     if (partEffects[idx])
+    {
         partEffects[idx]->init(true);
+        partEffects[idx]->cacheParamRamps();
+    }
 }
 
 void Part::sendBusEffectInfoToClient(const Engine &e, int slot)
@@ -635,6 +657,7 @@ void Part::sendBusEffectInfoToClient(const Engine &e, int slot)
     int saz{0};
     if (partEffects[slot])
     {
+        partEffects[slot]->refreshMetadata();
         for (int i = 0; i < partEffects[slot]->numParams(); ++i)
         {
             pmds[i] = partEffects[slot]->paramAt(i);

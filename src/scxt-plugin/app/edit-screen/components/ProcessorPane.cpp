@@ -33,6 +33,7 @@
 #include "connectors/SCXTResources.h"
 
 #include "app/shared/UIHelpers.h"
+#include "app/shared/VoiceFxLayouts.h"
 
 #include "messaging/client/client_serial.h"
 #include "messaging/client/client_messages.h"
@@ -61,7 +62,7 @@ namespace cmsg = scxt::messaging::client;
 namespace jcmp = sst::jucegui::components;
 
 ProcessorPane::ProcessorPane(SCXTEditor *e, int index, bool fz)
-    : HasEditor(e), jcmp::NamedPanel("PROCESSOR " + std::to_string(index + 1)), index(index),
+    : jcmp::NamedPanel("PROCESSOR " + std::to_string(index + 1)), HasEditor(e), index(index),
       forZone(fz)
 {
     setContentAreaComponent(std::make_unique<juce::Component>());
@@ -147,67 +148,6 @@ void ProcessorPane::showPresetsMenu()
                       return;
                   w->pasteFromEditorClipboard();
               });
-    if (!forZone)
-    {
-        juce::PopupMenu pm;
-        pm.addItem("Constant", true,
-                   processorView.pitchControl == dsp::processor::ProcessorStorage::GP_CONSTANT,
-                   [w = juce::Component::SafePointer(this)]() {
-                       if (w)
-                       {
-                           w->processorView.pitchControl =
-                               dsp::processor::ProcessorStorage::GP_CONSTANT;
-                           w->sendToSerialization(cmsg::SendFullProcessorStorage(
-                               {w->forZone, w->index, w->processorView}));
-                       }
-                   });
-        pm.addItem("Note Priority", true,
-                   processorView.pitchControl == dsp::processor::ProcessorStorage::GP_NOTE_PRIO,
-                   [w = juce::Component::SafePointer(this)]() {
-                       if (w)
-                       {
-                           w->processorView.pitchControl =
-                               dsp::processor::ProcessorStorage::GP_NOTE_PRIO;
-                           w->sendToSerialization(cmsg::SendFullProcessorStorage(
-                               {w->forZone, w->index, w->processorView}));
-                       }
-                   });
-        pm.addItem("Latest Note", true,
-                   processorView.pitchControl == dsp::processor::ProcessorStorage::GP_LATEST,
-                   [w = juce::Component::SafePointer(this)]() {
-                       if (w)
-                       {
-                           w->processorView.pitchControl =
-                               dsp::processor::ProcessorStorage::GP_LATEST;
-                           w->sendToSerialization(cmsg::SendFullProcessorStorage(
-                               {w->forZone, w->index, w->processorView}));
-                       }
-                   });
-        pm.addItem("Highest Note", true,
-                   processorView.pitchControl == dsp::processor::ProcessorStorage::GP_HIGHEST,
-                   [w = juce::Component::SafePointer(this)]() {
-                       if (w)
-                       {
-                           w->processorView.pitchControl =
-                               dsp::processor::ProcessorStorage::GP_HIGHEST;
-                           w->sendToSerialization(cmsg::SendFullProcessorStorage(
-                               {w->forZone, w->index, w->processorView}));
-                       }
-                   });
-        pm.addItem("Lowest Note", true,
-                   processorView.pitchControl == dsp::processor::ProcessorStorage::GP_LOWEST,
-                   [w = juce::Component::SafePointer(this)]() {
-                       if (w)
-                       {
-                           w->processorView.pitchControl =
-                               dsp::processor::ProcessorStorage::GP_LOWEST;
-                           w->sendToSerialization(cmsg::SendFullProcessorStorage(
-                               {w->forZone, w->index, w->processorView}));
-                       }
-                   });
-        p.addSubMenu("Pitch Mode", pm);
-        p.addSeparator();
-    }
 
     p.addSeparator();
     p.addSectionHeader("Presets");
@@ -301,6 +241,28 @@ void ProcessorPane::showPresetsMenu()
         if (w)
             w->loadPreset();
     });
+    // only effects that keytrack read pitch
+    if (!forZone && processorControlDescription.supportsKeytrack)
+    {
+        using ps_t = dsp::processor::ProcessorStorage;
+        p.addSeparator();
+        p.addSectionHeader("Pitch Mode");
+        for (auto [pc, nm] : {std::pair{ps_t::GP_CONSTANT, "Constant"},
+                              std::pair{ps_t::GP_NOTE_PRIO, "Note Priority"},
+                              std::pair{ps_t::GP_LATEST, "Latest Note"},
+                              std::pair{ps_t::GP_HIGHEST, "Highest Note"},
+                              std::pair{ps_t::GP_LOWEST, "Lowest Note"}})
+        {
+            p.addItem(nm, true, processorView.pitchControl == pc,
+                      [pc, w = juce::Component::SafePointer(this)]() {
+                          if (!w)
+                              return;
+                          w->processorView.pitchControl = pc;
+                          w->sendToSerialization(cmsg::SendFullProcessorStorage(
+                              {w->forZone, w->index, w->processorView}));
+                      });
+        }
+    }
     p.showMenuAsync(editor->defaultPopupMenuOptions());
 }
 
@@ -545,63 +507,12 @@ bool ProcessorPane::handleKeyCommand(KeyCommands command)
 
 void ProcessorPane::setupJsonTypeMap()
 {
-    auto a = [this](auto x, auto y) { jsonDefinitions[x] = std::string("voicefx-layouts/") + y; };
-
-    a(dsp::processor::proct_VemberClassic, "filters/vember-classic.json");
-    a(dsp::processor::proct_K35, "filters/k35.json");
-    a(dsp::processor::proct_obx4, "filters/obxd-4pole.json");
-    a(dsp::processor::proct_obxpander, "filters/obxd-Xpander.json");
-    a(dsp::processor::proct_diodeladder, "filters/linear-ladder.json");
-    a(dsp::processor::proct_cutoffwarp, "filters/warp.json");
-    a(dsp::processor::proct_reswarp, "filters/warp.json");
-    a(dsp::processor::proct_vintageladder, "filters/vintage-ladder.json");
-    a(dsp::processor::proct_tripole, "filters/tripole.json");
-    a(dsp::processor::proct_snhfilter, "filters/sample-and-hold.json");
-    a(dsp::processor::proct_CytomicSVF, "filters/fast-svf.json");
-    a(dsp::processor::proct_CytomicSVFCascade, "filters/fast-svf-24.json");
-    a(dsp::processor::proct_StaticPhaser, "filters/static-phaser.json");
-    a(dsp::processor::proct_utilfilt, "filters/utility-filter.json");
-
-    a(dsp::processor::proct_eq_tilt, "eq/tilt-eq.json");
-    a(dsp::processor::proct_eq_3band_parametric_A, "eq/3-band-eq.json");
-
-    a(dsp::processor::proct_osc_correlatednoise, "generators/correlated-noise.json");
-    a(dsp::processor::proct_osc_sineplus, "generators/sineplus.json");
-    a(dsp::processor::proct_osc_tiltnoise, "generators/tilt-noise.json");
-    a(dsp::processor::proct_osc_3op, "generators/threeop.json");
-
-    a(dsp::processor::proct_comb, "resonators/comb-filter.json");
-    a(dsp::processor::proct_stringResonator, "resonators/string-resonator.json");
-    a(dsp::processor::proct_tetradResonator, "resonators/tetrad-resonator.json");
-
-    a(dsp::processor::proct_Tremolo, "modulation/tremolo.json");
-    a(dsp::processor::proct_Chorus, "modulation/chorus.json");
-    a(dsp::processor::proct_Phaser, "modulation/phaser.json");
-    a(dsp::processor::proct_flanger, "modulation/voice-flanger.json");
-    a(dsp::processor::proct_shepard, "modulation/shepard.json");
-
-    a(dsp::processor::proct_fx_microgate, "delay/microgate.json");
-    a(dsp::processor::proct_lifted_delay, "delay/lifted-delay.json");
-    a(dsp::processor::proct_fx_simple_delay, "delay/simple-delay.json");
-
-    a(dsp::processor::proct_gainmatrix, "utility/gain-matrix.json");
-    a(dsp::processor::proct_stereotool, "utility/stereo-tool.json");
-    a(dsp::processor::proct_volpan, "utility/volume-and-pan.json");
-    a(dsp::processor::proct_fx_widener, "utility/widener.json");
-
-    a(dsp::processor::proct_fmfilter, "audio-rate-mod/fm-filter.json");
-    a(dsp::processor::proct_fx_ringmod, "audio-rate-mod/ring-mod.json");
-    a(dsp::processor::proct_fx_freqshiftmod, "audio-rate-mod/freq-shift-mod.json");
-    a(dsp::processor::proct_noise_am, "audio-rate-mod/noise-am.json");
-    a(dsp::processor::proct_osc_phasemod, "audio-rate-mod/phase-mod.json");
-
-    a(dsp::processor::proct_fx_bitcrusher, "distortion/bitcrusher.json");
-    a(dsp::processor::proct_fx_waveshaper, "distortion/waveshaper.json");
-    a(dsp::processor::proct_fx_slewer, "distortion/slewer.json");
-    a(dsp::processor::proct_fx_treemonster, "distortion/treemonster.json");
-
-    a(dsp::processor::proct_Compressor, "dynamics/compressor.json");
-    a(dsp::processor::proct_autowah, "dynamics/autowah.json");
+    for (int i = 0; i < dsp::processor::proct_num_types; ++i)
+    {
+        auto t = (dsp::processor::ProcessorType)i;
+        if (auto p = shared::voiceFxLayoutPath(t))
+            jsonDefinitions[t] = *p;
+    }
 
 #if DEBUG
     for (auto &[_, s] : jsonDefinitions)
@@ -1315,13 +1226,7 @@ void ProcessorPane::createBindAndPosition(const sst::jucegui::layouts::json_docu
         jsonIntEditor_t ed;
         if (cls.controlType == "waveshaper-menu")
         {
-            auto jud = std::make_unique<jcmp::JogUpDownButton>();
-            editor->configureHasDiscreteMenuBuilder(jud.get());
-            jud->popupMenuBuilder->mode =
-                sst::jucegui::components::DiscreteParamMenuBuilder::Mode::GROUP_LIST;
-            jud->popupMenuBuilder->setGroupList(sst::waveshapers::WaveshaperGroupName());
-
-            ed = std::move(jud);
+            ed = shared::makeWaveshaperMenu(editor);
         }
         else
         {

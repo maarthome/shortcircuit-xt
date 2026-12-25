@@ -68,8 +68,8 @@ struct PartEffectsPane : public HasEditor,
         std::conditional_t<forBus, mixer_screen::MixerScreen, edit_screen::PartEditScreen>;
     parent_t *parent{nullptr};
     PartEffectsPane(SCXTEditor *e, parent_t *ms, int i)
-        : HasEditor(e), FXSlotBearing(i, -1, forBus), parent(ms),
-          sst::jucegui::components::NamedPanel("FX")
+        : HasEditor(e), sst::jucegui::components::NamedPanel("FX"), FXSlotBearing(i, -1, forBus),
+          parent(ms)
     {
         hasHamburger = true;
         onHamburger = [w = juce::Component::SafePointer(this)] {
@@ -119,6 +119,12 @@ struct PartEffectsPane : public HasEditor,
     void loadPreset();
     void savePreset();
     void applyPresetXML(const std::string &);
+
+    // lifted voice processors use voice fx presets, remapped into the bus slots
+    void addVoicePresetItems(juce::PopupMenu &p);
+    void loadVoicePreset();
+    void saveVoicePreset();
+    void applyVoicePresetXML(const std::string &);
 
     void paintMetadata(juce::Graphics &g, const juce::Rectangle<int> &into);
 
@@ -178,6 +184,16 @@ struct PartEffectsPane : public HasEditor,
     void rebuildWithJsonLayoutEngine(const std::string &path);
     std::vector<std::unique_ptr<juce::Component>> jsonLabels;
 
+    // a voice processor lifted into the slot draws from its voicefx layout
+    void rebuildLiftedLayout();
+    dsp::processor::ProcessorType liftedType() const;
+    // voice float i is slot i, voice int j is slot nf + j
+    int liftedSlotFor(bool isInt, int index) const;
+    int liftedIntValue(int index) const;
+    bool inLiftedLayout{false};
+    float liftedScale{1.f};
+    int liftedBottom{0};
+
   public:
     std::string resolveJsonPath(const std::string &path) const override;
     void createBindAndPosition(const sst::jucegui::layouts::json_document::Control &,
@@ -187,6 +203,8 @@ struct PartEffectsPane : public HasEditor,
     // Note this idx is unused until I do cell level updates on part fx
     template <typename Att> void busEffectStorageChangedFromGUI(const Att &at, int idx);
     void busEffectStorageChangedFromGUI();
+    // one float per tick, so the engine can ramp it
+    void busEffectParamChangedFromGUI(const attachment_t &at, int idx);
 
   public:
     // The effects have names like 'flanger' and 'delay' internally but we

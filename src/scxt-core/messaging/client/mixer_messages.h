@@ -31,6 +31,7 @@
 #include "client_macros.h"
 #include "engine/bus.h"
 #include "engine/part.h"
+#include "engine/lifted_processor_effect.h"
 #include "undo_manager/payload_undoable_items.h"
 
 namespace scxt::messaging::client
@@ -73,7 +74,7 @@ inline void setBusEffectToType(const setBusEffectToType_t &payload, engine::Engi
                                                               (engine::AvailableBusEffects)type);
             }
         },
-        [p = payload, &cont](auto &e) {
+        [p = payload](auto &e) {
             auto [bus, part, fxslot, type] = p;
             if (bus >= 0)
             {
@@ -100,17 +101,119 @@ inline void setBusEffectStorage(const setBusEffectStorage_t &payload, engine::En
         undo::pushPayloadUndoFor<undo::BusEffectSpec>(engine, {{part, bus, fxslot}},
                                                       undo::mixerUndoIndex(bus, part, fxslot));
     }
-    cont.scheduleAudioThreadCallback([p = payload](auto &e) {
-        const auto &[bus, part, fxslot, bes] = p;
-        if (bus >= 0)
-            e.getPatch()->busses.busByAddress((engine::BusAddress)bus).busEffectStorage[fxslot] =
-                bes;
-        else
-            e.getPatch()->getPart(part)->partEffectStorage[fxslot] = bes;
-    });
+    auto p = payload;
+    bool resendInfo{false};
+    {
+        auto &[bus, part, fxslot, bes] = p;
+        const auto &current = bus >= 0
+                                  ? engine.getPatch()
+                                        ->busses.busByAddress((engine::BusAddress)bus)
+                                        .busEffectStorage[fxslot]
+                                  : engine.getPatch()->getPart(part)->partEffectStorage[fxslot];
+        auto pt = engine::getLiftedProcessorType(bes.type);
+        if (pt != dsp::processor::proct_none)
+            engine::LiftedProcessorEffect::holdStereoOn(&engine, pt, bes);
+        if (pt != dsp::processor::proct_none && current.type == bes.type)
+        {
+            // voice processor metadata follows its ints, so an int edit needs fresh labels
+            resendInfo =
+                engine::LiftedProcessorEffect::adjustForIntChange(&engine, pt, current, bes);
+        }
+    }
+
+    cont.scheduleAudioThreadCallback(
+        [p](auto &e) {
+            const auto &[bus, part, fxslot, bes] = p;
+            if (bus >= 0)
+            {
+                auto &b = e.getPatch()->busses.busByAddress((engine::BusAddress)bus);
+                b.mUILag.instantlySnap();
+                b.busEffectStorage[fxslot] = bes;
+            }
+            else
+            {
+                auto &pt = e.getPatch()->getPart(part);
+                pt->fxUILag.instantlySnap();
+                pt->partEffectStorage[fxslot] = bes;
+            }
+        },
+        [p, resendInfo](const auto &e) {
+            if (!resendInfo)
+                return;
+            const auto &[bus, part, fxslot, bes] = p;
+            if (bus >= 0)
+                e.getPatch()
+                    ->busses.busByAddress((engine::BusAddress)bus)
+                    .sendBusEffectInfoToClient(e, fxslot);
+            else
+                e.getPatch()->getPart(part)->sendBusEffectInfoToClient(e, fxslot);
+        });
 }
 CLIENT_TO_SERIAL(SetBusEffectStorage, c2s_set_mixer_effect_storage, setBusEffectStorage_t,
                  setBusEffectStorage(payload, engine, cont));
+
+// audio thread half of SetBusEffectParam; addresses already checked
+inline void applyBusEffectParam(engine::Engine &e, int bus, int part, int slot, int idx, float v)
+{
+    engine::BusEffectStorage *st{nullptr};
+    engine::BusEffect *fx{nullptr};
+    sst::basic_blocks::dsp::UIComponentLagHandler *lag{nullptr};
+    bool sounding{false};
+    if (bus >= 0)
+    {
+        auto &busses = e.getPatch()->busses;
+        auto &b = busses.busByAddress((engine::BusAddress)bus);
+        st = &b.busEffectStorage[slot];
+        fx = b.busEffects[slot].get();
+        lag = &b.mUILag;
+        sounding = !b.wasSilent && busses.busUsed[bus];
+    }
+    else
+    {
+        auto &pt = e.getPatch()->getPart(part);
+        st = &pt->partEffectStorage[slot];
+        fx = pt->partEffects[slot].get();
+        lag = &pt->fxUILag;
+        sounding = pt->isActive();
+    }
+
+    if (sounding && fx && fx->paramRamps[idx])
+    {
+        lag->setNewDestination(&st->params[idx], v);
+    }
+    else
+    {
+        lag->instantlySnap();
+        st->params[idx] = v;
+    }
+}
+
+using setBusEffectParam_t =
+    std::tuple<int, int, int, int, float>; // bus/-1, part/-1, fx slot, param, value
+inline void setBusEffectParam(const setBusEffectParam_t &payload, engine::Engine &engine,
+                              messaging::MessageController &cont)
+{
+    auto [bus, part, slot, idx, v] = payload;
+    bool ok = idx >= 0 && idx < engine::BusEffectStorage::maxBusEffectParams;
+    if (bus >= 0)
+        ok = ok && part < 0 && bus < engine::Patch::Busses::busCount && slot >= 0 &&
+             slot < engine::Bus::maxEffectsPerBus;
+    else
+        ok = ok && part >= 0 && part < numParts && slot >= 0 && slot < maxEffectsPerPart;
+    if (!ok)
+    {
+        SCLOG_IF(warnings, "SetBusEffectParam out of range " << SCD(bus) << SCD(part) << SCD(slot)
+                                                             << SCD(idx));
+        return;
+    }
+
+    undo::pushPayloadUndoFor<undo::BusEffectSpec>(engine, {{part, bus, slot}},
+                                                  undo::mixerUndoIndex(bus, part, slot));
+    cont.scheduleAudioThreadCallback(
+        [bus, part, slot, idx, v](auto &e) { applyBusEffectParam(e, bus, part, slot, idx, v); });
+}
+CLIENT_TO_SERIAL(SetBusEffectParam, c2s_set_mixer_effect_param, setBusEffectParam_t,
+                 setBusEffectParam(payload, engine, cont));
 
 using setBusSendStorage_t = std::tuple<int, engine::Bus::BusSendStorage>;
 inline void setBusSendStorage(const setBusSendStorage_t &payload, engine::Engine &engine,
@@ -123,6 +226,7 @@ inline void setBusSendStorage(const setBusSendStorage_t &payload, engine::Engine
     }
     cont.scheduleAudioThreadCallback([p = payload](auto &e) {
         auto [bus, bss] = p;
+        e.getPatch()->busses.busByAddress((engine::BusAddress)bus).mUILag.instantlySnap();
         e.getPatch()->busses.busByAddress((engine::BusAddress)bus).busSendStorage = bss;
         e.getPatch()->busses.busByAddress((engine::BusAddress)bus).resetSendState();
         e.getPatch()->busses.reconfigureSolo();
@@ -131,6 +235,70 @@ inline void setBusSendStorage(const setBusSendStorage_t &payload, engine::Engine
 }
 CLIENT_TO_SERIAL(SetBusSendStorage, c2s_set_mixer_send_storage, setBusSendStorage_t,
                  setBusSendStorage(payload, engine, cont));
+
+// the float fields a single value edit may address: level, pan and the send levels
+inline bool isBusSendFloatOffset(ptrdiff_t d, bool &isSend)
+{
+    using S = engine::Bus::BusSendStorage;
+    isSend = false;
+    if (d == (ptrdiff_t)offsetof(S, level) || d == (ptrdiff_t)offsetof(S, pan))
+        return true;
+    auto s0 = (ptrdiff_t)offsetof(S, sendLevels);
+    if (d >= s0 && d < s0 + (ptrdiff_t)sizeof(S::sendLevels) && (d - s0) % sizeof(float) == 0)
+    {
+        isSend = true;
+        return true;
+    }
+    return false;
+}
+
+// audio thread half of SetBusSendValue; offset already checked
+inline void applyBusSendValue(engine::Engine &e, int bus, ptrdiff_t d, float v, bool isSend)
+{
+    auto &busses = e.getPatch()->busses;
+    auto &b = busses.busByAddress((engine::BusAddress)bus);
+    auto *dest = (float *)(((uint8_t *)&b.busSendStorage) + d);
+    if (b.wasSilent || !busses.busUsed[bus])
+    {
+        b.mUILag.instantlySnap();
+        *dest = v;
+        b.resetSendState();
+    }
+    else
+    {
+        b.mUILag.setNewDestination(dest, v);
+        // from the target, since a send ramping up from zero reads zero for a block
+        if (isSend && v != 0.f)
+            b.busSendStorage.hasSends = true;
+    }
+}
+
+using setBusSendValue_t = std::tuple<int, ptrdiff_t, float>; // bus, offset, value
+inline void setBusSendValue(const setBusSendValue_t &payload, engine::Engine &engine,
+                            messaging::MessageController &cont)
+{
+    auto [bus, d, v] = payload;
+    bool isSend{false};
+    if (bus < 0 || bus >= engine::Patch::Busses::busCount || !isBusSendFloatOffset(d, isSend))
+    {
+        SCLOG_IF(warnings, "SetBusSendValue out of range " << SCD(bus) << SCD(d));
+        return;
+    }
+    if (isSend && !engine.getPatch()
+                       ->busses.busByAddress((engine::BusAddress)bus)
+                       .busSendStorage.supportsSends)
+    {
+        SCLOG_IF(warnings, "SetBusSendValue send level on a bus without sends " << SCD(bus));
+        return;
+    }
+
+    undo::pushPayloadUndoFor<undo::BusSendSpec>(engine, {{-1, bus, -1}},
+                                                undo::mixerUndoIndex(bus, -1, -1));
+    cont.scheduleAudioThreadCallback(
+        [bus, d, v, isSend](auto &e) { applyBusSendValue(e, bus, d, v, isSend); });
+}
+CLIENT_TO_SERIAL_CONSTRAINED(SetBusSendValue, c2s_set_mixer_send_value, setBusSendValue_t,
+                             engine::Bus::BusSendStorage, setBusSendValue(payload, engine, cont));
 
 using busFxSwap_t = std::tuple<int16_t, int16_t, int16_t, int16_t, int16_t>;
 inline void doBusSwapFX(const busFxSwap_t &payload, engine::Engine &engine,
@@ -156,6 +324,8 @@ inline void doBusSwapFX(const busFxSwap_t &payload, engine::Engine &engine,
         [bs1, bs2, sl1, sl2, act = (FXSlotDragAction)smc](auto &engine) {
             auto &b1 = engine.getPatch()->busses.busByAddress((engine::BusAddress)bs1);
             auto &b2 = engine.getPatch()->busses.busByAddress((engine::BusAddress)bs2);
+            b1.mUILag.instantlySnap();
+            b2.mUILag.instantlySnap();
             auto fs = b1.busEffectStorage[sl1];
             auto ts = b2.busEffectStorage[sl2];
 

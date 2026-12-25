@@ -844,7 +844,6 @@ bool savePart(const fs::path &p, scxt::engine::Engine &e, int part, patch_io::Sa
         auto &pt = e.getPatch()->getPart(part);
 
         // the part takes the name of the file, and the file carries it
-        auto priorName = pt->names;
         auto stem = riffPath.filename().replace_extension("").u8string();
         snprintf(pt->names.name, sizeof(pt->names.name), "%s", stem.c_str());
 
@@ -1149,6 +1148,7 @@ static void unstreamMultiPayload(scxt::engine::Engine &engine, const std::string
         sm.setMonolithBinaryIndex(multiPath, monolithBinaryIndex);
         engine.immediatelyTerminateAllVoices();
         scxt::json::unstreamEngineState(engine, payload, true);
+        engine.applyInitialMidiCCValues();
         sm.clearReparenting();
         sm.clearMonolithBinaryIndex();
         sm.purgeUnreferencedSamples();
@@ -1182,6 +1182,7 @@ static void unstreamPartPayload(scxt::engine::Engine &engine, int part, const st
             scxt::json::unstreamPartFromMultiState(engine, part, fromMultiPart, payload, true);
         else
             scxt::json::unstreamPartState(engine, part, payload, true);
+        engine.getPatch()->getPart(part)->applyInitialMidiCCValues();
         smgr.clearReparenting();
         smgr.purgeUnreferencedSamples();
         smgr.clearMonolithBinaryIndex();

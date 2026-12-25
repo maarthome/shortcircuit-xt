@@ -50,7 +50,8 @@ void GroupMatrix::warmup(engine::Engine *e)
 }
 
 GroupMatrixEndpoints::ProcessorTarget::ProcessorTarget(engine::Engine *e, uint32_t p)
-    : scxt::modulation::shared::ProcessorTargetEndpointData<TG, 'gprc'>(p)
+    : scxt::modulation::shared::ProcessorTargetEndpointData<
+          TG, scxt::modulation::shared::groupProcessorGid>(p)
 {
     if (e)
     {
@@ -289,9 +290,9 @@ void GroupMatrixEndpoints::OutputTarget::bind(scxt::modulation::GroupMatrix &m, 
 }
 
 GroupMatrixEndpoints::Sources::Sources(engine::Engine *e)
-    : lfoSources(e, "GLFO", "GLFO"), midiCCSources(e), transportSources(e), rngSources(e),
-      envFollowerSources(e), macroSources(e), subordinateVoiceSources(e), midiSources(e),
-      keyAndPitchSources(e)
+    : lfoSources(e, "GLFO", "GLFO"), midiCCSources(e), keyAndPitchSources(e), midiSources(e),
+      transportSources(e), rngSources(e), envFollowerSources(e), macroSources(e),
+      subordinateVoiceSources(e)
 {
     // 'eg1 ', 'eg2 ' and so on; these are streamed so must stay put
     static_assert(egsPerGroup < 10);
@@ -316,7 +317,6 @@ void GroupMatrixEndpoints::Sources::bind(scxt::modulation::GroupMatrix &m, engin
     midiCCSources.bind(m, *(g.parentPart));
     keyAndPitchSources.bind(m, g);
 
-    int idx{0};
     auto *part = g.parentPart;
     for (int i = 0; i < macrosPerPart; ++i)
     {
@@ -450,7 +450,8 @@ groupMatrixMetadata_t getGroupMatrixMetadata(const engine::Group &g)
     auto tgtCmp = [e](const namedTarget_t &a, const namedTarget_t &b) {
         const auto &ta = std::get<0>(a);
         const auto &tb = std::get<0>(b);
-        if (ta.gid == 'gprc' && tb.gid == ta.gid && tb.index == ta.index)
+        if (ta.gid == scxt::modulation::shared::groupProcessorGid && tb.gid == ta.gid &&
+            tb.index == ta.index)
         {
             return ta.tid < tb.tid;
         }

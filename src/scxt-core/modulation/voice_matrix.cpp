@@ -94,7 +94,11 @@ namespace
 const datamodel::pmd startPosMetadata =
     datamodel::pmd().asPercentBipolar().withName("Start Pos Adjustment");
 const datamodel::pmd playSampleMetadata =
-    datamodel::pmd().asOnOffBool().withName("Sample Playing Gate");
+    datamodel::withIsGate(datamodel::pmd().asOnOffBool().withName("Sample Playing Gate"));
+const datamodel::pmd restartSampleMetadata =
+    datamodel::withIsTrigger(datamodel::pmd().asPercent().withName("Restart Sample"));
+const datamodel::pmd restartLoopMetadata =
+    datamodel::withIsTrigger(datamodel::pmd().asPercent().withName("Restart Loop"));
 const datamodel::pmd pitchShiftMetadata =
     datamodel::pmd()
         .asSemitoneRange(-MatrixEndpoints::SampleTarget::pitchShiftRange,
@@ -138,6 +142,8 @@ void MatrixEndpoints::SampleTarget::bind(Matrix &m, engine::Zone &z)
     shmo::bindEl(m, mt, playSampleT, zeroBase, oneBase, playSampleP, &playSampleMetadata);
     shmo::bindEl(m, mt, pitchShiftT, zeroBase, pitchShiftP, &pitchShiftMetadata);
     shmo::bindEl(m, mt, finePitchShiftT, zeroBase, finePitchShiftP, &finePitchShiftMetadata);
+    shmo::bindEl(m, mt, restartSampleT, zeroBase, restartSampleP, &restartSampleMetadata);
+    shmo::bindEl(m, mt, restartLoopT, zeroBase, restartLoopP, &restartLoopMetadata);
 }
 
 void MatrixEndpoints::ProcessorTarget::bind(scxt::voice::modulation::Matrix &m, engine::Zone &z)
@@ -309,7 +315,8 @@ voiceMatrixMetadata_t getVoiceMatrixMetadata(const engine::Zone &z)
     auto tgtCmp = [e](const namedTarget_t &a, const namedTarget_t &b) {
         const auto &ta = std::get<0>(a);
         const auto &tb = std::get<0>(b);
-        if (ta.gid == 'proc' && tb.gid == ta.gid && tb.index == ta.index)
+        if (ta.gid == scxt::modulation::shared::zoneProcessorGid && tb.gid == ta.gid &&
+            tb.index == ta.index)
         {
             return ta.tid < tb.tid;
         }
@@ -407,7 +414,8 @@ scxt::modulation::SourcePolarity sourcePolarity(const engine::Zone &z,
 }
 
 MatrixEndpoints::ProcessorTarget::ProcessorTarget(engine::Engine *e, uint32_t p)
-    : scxt::modulation::shared::ProcessorTargetEndpointData<TG, 'proc'>(p)
+    : scxt::modulation::shared::ProcessorTargetEndpointData<
+          TG, scxt::modulation::shared::zoneProcessorGid>(p)
 {
     auto ptFn = [](const engine::Zone &z, const MatrixConfig::TargetIdentifier &t) -> std::string {
         auto &d = z.processorDescription[t.index];
@@ -587,10 +595,10 @@ MatrixEndpoints::LFOTarget::LFOTarget(engine::Engine *e, uint32_t p)
 }
 
 MatrixEndpoints::Sources::Sources(engine::Engine *e)
-    : lfoSources(e), glfoSources(e, "Group", "GLFO"), midiCCSources(e), midiSources(e),
-      noteExpressions(e), egSources{{eg1SId, eg2SId, eg3SId, eg4SId, eg5SId}}, transportSources(e),
-      rngSources(e), envFollowerSources(e), macroSources(e), mpeSources(e), voiceSources(e),
-      keyAndPitchSources(e)
+    : lfoSources(e), glfoSources(e, "Group", "GLFO"), midiCCSources(e), keyAndPitchSources(e),
+      midiSources(e), mpeSources(e), noteExpressions(e), voiceSources(e), transportSources(e),
+      rngSources(e), envFollowerSources(e), macroSources(e),
+      egSources{{eg1SId, eg2SId, eg3SId, eg4SId, eg5SId}}
 {
     registerVoiceModSource(e, egSources[0], "EG", "AEG");
     for (int i = 1; i < egsPerZone; ++i)

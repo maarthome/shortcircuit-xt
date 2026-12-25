@@ -70,9 +70,16 @@ enum AvailableBusEffects
     nimbus,
     rotaryspeaker,
     floatydelay,
-    bonsai // if you make bonsai not last, make sure to update the range end
+    bonsai,
+
+    // voice processors lifted into a bus slot; see lifted_processor_effect.h
+    lifted_fastsvf,
+    lifted_compressor,
+    lifted_tilteq,
+    lifted_waveshaper,
+    lifted_tremolo // if you make this not last, make sure to update the range end
 };
-static constexpr auto LastAvailableBusEffect{bonsai};
+static constexpr auto LastAvailableBusEffect{lifted_tremolo};
 
 struct BusEffectStorage
 {
@@ -95,10 +102,20 @@ struct BusEffect
 
     virtual void init(bool defaultsOverrideStorage) = 0;
     virtual void process(float *__restrict L, float *__restrict R) = 0;
-    virtual size_t silentSamplesLength() = 0;
+    virtual size_t getSilentSamplesLength() = 0;
     virtual datamodel::pmd paramAt(int i) const = 0;
     virtual int numParams() const = 0;
     virtual void onSampleRateChanged() = 0;
+    // serialization thread, before metadata goes to the client
+    virtual void refreshMetadata() {}
+
+    // which params a single value edit may ramp; ints and bools land at once
+    std::array<bool, BusEffectStorage::maxBusEffectParams> paramRamps{};
+    void cacheParamRamps()
+    {
+        for (int i = 0; i < BusEffectStorage::maxBusEffectParams; ++i)
+            paramRamps[i] = i < numParams() && paramAt(i).type == datamodel::pmd::FLOAT;
+    }
 };
 
 std::unique_ptr<BusEffect> createEffect(AvailableBusEffects p, Engine *e, BusEffectStorage *s);

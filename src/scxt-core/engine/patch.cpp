@@ -46,6 +46,7 @@ void Patch::process(Engine &e)
         }
         else
         {
+            part->fxUILag.instantlySnap();
             part->soundingGroups.fill(0);
         }
     }
@@ -54,6 +55,7 @@ void Patch::process(Engine &e)
     {
         if (!busses.busUsed[b.address])
         {
+            b.mUILag.instantlySnap();
             continue;
         }
         b.process();

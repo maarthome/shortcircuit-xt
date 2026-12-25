@@ -156,6 +156,13 @@ struct alignas(16) Voice : MoveableOnly<Voice>,
         inGlide = true;
     }
 
+    // where this voice sounds in tuned key space, part way through any glide
+    float currentTunedKey() const
+    {
+        return key + retuningForKeyAtAttack +
+               (inGlide ? glideSemitones * (1.f - glideProgress) : 0.f);
+    }
+
     void cancelGlide()
     {
         inGlide = false;
@@ -278,6 +285,11 @@ struct alignas(16) Voice : MoveableOnly<Voice>,
      * generators. Audio thread, between blocks.
      */
     void refreshGeneratorBounds();
+
+    // sample restart targets, fired as their modulation rises off zero
+    void restartSample();
+    void restartLoop();
+    float lastRestartSampleTrigger{1.f}, lastRestartLoopTrigger{1.f};
 
     /**
      * Calculates the pitch of this voice with modulation, MPE, tuning etc in

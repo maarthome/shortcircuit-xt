@@ -370,6 +370,14 @@ SC_STREAMDEF(
              {"groups", from.getGroups()},
              {"macros", from.macros},
              {"partEffectStorage", from.partEffectStorage}};
+        if (from.hasInitialMidiCCValues())
+        {
+            std::vector<std::pair<int, float>> imcc;
+            for (int cc = 0; cc < (int)from.initialMidiCCValues.size(); ++cc)
+                if (from.initialMidiCCValues[cc] >= 0.f)
+                    imcc.emplace_back(cc, from.initialMidiCCValues[cc]);
+            addToObject<val_t>(v, "imcc", imcc);
+        }
         if (SC_STREAMING_FOR_PART)
         {
             addToObject<val_t>(v, "streamingVersion", currentStreamingVersion);
@@ -436,6 +444,14 @@ SC_STREAMDEF(
 
         part.partEffectStorage = {};
         findIf(v, "partEffectStorage", part.partEffectStorage);
+
+        // the live midiCCValues are left to the load paths, so undo never moves them
+        part.clearInitialMidiCCValues();
+        std::vector<std::pair<int, float>> imcc;
+        findIf(v, "imcc", imcc);
+        for (const auto &[cc, val] : imcc)
+            if (cc >= 0 && cc < (int)part.initialMidiCCValues.size())
+                part.initialMidiCCValues[cc] = std::clamp(val, 0.f, 1.f);
 
         // groups need an engine to live in, and bring samples with them
         if (SC_STREAMING_FOR_STRUCTURE)
@@ -546,8 +562,6 @@ SC_STREAMDEF(scxt::engine::GroupTriggerConditions, SC_FROM({
 
 STREAM_ENUM(engine::Group::GlideRateMode, engine::Group::toStringGlideRateMode,
             engine::Group::fromStringGlideRateMode);
-STREAM_ENUM(engine::Group::GlideFrom, engine::Group::toStringGlideFrom,
-            engine::Group::fromStringGlideFrom);
 STREAM_ENUM(engine::Group::PlayMode, engine::Group::toStringPlayMode,
             engine::Group::fromStringPlayMode);
 STREAM_ENUM(engine::Group::NotePriority, engine::Group::toStringNotePriority,
@@ -576,7 +590,9 @@ SC_STREAMDEF(scxt::engine::Group::GroupOutputInfo, SC_FROM({
                       {"pbd", t.pbDown},
                       {"glt", t.glideTime},
                       {"grm", t.glideRateMode},
-                      {"glf", t.glideFrom},
+                      {"gfs", t.glideFromSilence},
+                      {"gwg", t.glideWhileGated},
+                      {"gfr", t.glideFromRelease},
                       {"pm", t.playMode},
                       {"np", t.notePriority},
                       {"excg", t.exclusiveGroup}};
@@ -620,12 +636,24 @@ SC_STREAMDEF(scxt::engine::Group::GroupOutputInfo, SC_FROM({
 
                  findOrSet(v, "glt", 0.f, result.glideTime);
                  findIf(v, "grm", result.glideRateMode);
-                 // sessions from before the choice always glided from the sounding voice
-                 findOrSet(v, "glf",
-                           SC_UNSTREAMING_FROM_PRIOR_TO(0x2026'10'04)
-                               ? engine::Group::GlideFrom::GLIDE_FROM_SOUNDING
-                               : engine::Group::GlideFrom::GLIDE_FROM_GATED,
-                           result.glideFrom);
+                 if (v.find("gwg"))
+                 {
+                     findOrSet(v, "gfs", false, result.glideFromSilence);
+                     findOrSet(v, "gwg", true, result.glideWhileGated);
+                     findOrSet(v, "gfr", false, result.glideFromRelease);
+                 }
+                 else
+                 {
+                     // "g" was fingered portamento; "s", and sessions before it, also glided
+                     // from release but never from silence
+                     std::string glf{SC_UNSTREAMING_FROM_PRIOR_TO(0x2026'10'04) ? "s" : "g"};
+                     // the old enum streamed as {"e": "g"}
+                     if (auto *glfv = v.find("glf"))
+                         findIf(*glfv, "e", glf);
+                     result.glideFromSilence = false;
+                     result.glideWhileGated = true;
+                     result.glideFromRelease = glf == "s";
+                 }
                  findOrSet(v, "pm", engine::Group::PlayMode::POLY, result.playMode);
                  findOrSet(v, "np", engine::Group::NotePriority::LATEST, result.notePriority);
                  findOrSet(v, "excg", 0, result.exclusiveGroup);

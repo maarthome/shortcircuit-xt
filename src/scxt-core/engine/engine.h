@@ -739,7 +739,10 @@ struct Engine : MoveableOnly<Engine>, SampleRateSupport
             std::array<std::atomic<int16_t>, maxVariantsPerZone> sample{};
             std::array<std::atomic<int64_t>, maxVariantsPerZone> samplePos{};
 
+            // the key played, before any tuning remap moved it onto another zone
             std::atomic<int64_t> midiNote{-1}, midiChannel{-1};
+            std::atomic<int16_t> velocity{0};
+            std::atomic<uint64_t> voiceCreationId{0};
             std::atomic<bool> gated{false};
         };
         std::atomic<int32_t> voiceCount;
@@ -1009,6 +1012,8 @@ struct Engine : MoveableOnly<Engine>, SampleRateSupport
     void notifyKeySwitchStateChanged(int16_t part);
 
     void clearAll(bool purgeSamples = true);
+    // only loads call this; undo and edits leave live ccs alone
+    void applyInitialMidiCCValues();
 
     struct EngineStatusMessage
     {

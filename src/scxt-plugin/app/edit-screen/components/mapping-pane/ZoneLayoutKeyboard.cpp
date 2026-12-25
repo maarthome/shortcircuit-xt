@@ -58,9 +58,11 @@ void ZoneLayoutKeyboard::paint(juce::Graphics &g)
     }
     for (const auto &vd : display->editor->sharedUiMemoryState.voiceDisplayItems)
     {
-        if (vd.active && vd.midiNote >= 0)
+        int64_t note = vd.midiNote;
+        if (vd.active && note >= 0 && note < 128)
         {
-            midiState[vd.midiNote] = vd.gated ? 1 : 2;
+            // a held voice outranks one ringing out on the same key
+            midiState[note] = (vd.gated || midiState[note] == 1) ? 1 : 2;
         }
     }
     for (int i = firstMidiNote; i < lastMidiNote; ++i)
@@ -68,16 +70,13 @@ void ZoneLayoutKeyboard::paint(juce::Graphics &g)
         auto n = i % 12;
         auto isBlackKey = (n == 1 || n == 3 || n == 6 || n == 8 || n == 10);
         auto kr = rectangleForKey(i);
-        g.setColour(isBlackKey ? juce::Colours::black : juce::Colours::white);
+        auto keyColour = isBlackKey ? juce::Colours::black : juce::Colours::white;
+        g.setColour(keyColour);
         g.fillRect(kr);
-        if (midiState[i] != 0)
+        if (midiState[i] == 2)
         {
-            g.setColour(midiState[i] == 1 ? juce::Colours::orange
-                                          : (isBlackKey ? juce::Colour(0x80, 0x80, 0x90)
-                                                        : juce::Colour(0xC0, 0xC0, 0xD0)));
-            if (i == heldNote)
-                g.setColour(juce::Colours::red);
-
+            g.setColour(isBlackKey ? juce::Colour(0x80, 0x80, 0x90)
+                                   : juce::Colour(0xC0, 0xC0, 0xD0));
             g.fillRect(kr);
         }
 
@@ -91,7 +90,8 @@ void ZoneLayoutKeyboard::paint(juce::Graphics &g)
         }
 
         auto selZoneColor = editor->themeColor(theme::ColorMap::accent_1b);
-        if (i == display->mappingView.rootKey)
+        // with no zone selected the mapping view is stale
+        if (display->active && i == display->mappingView.rootKey)
         {
             g.setColour(selZoneColor);
             g.fillRect(kr);
@@ -100,6 +100,13 @@ void ZoneLayoutKeyboard::paint(juce::Graphics &g)
         if (pendingRoot[i])
         {
             g.setColour(editor->themeColor(theme::ColorMap::accent_1a));
+            g.fillRect(kr);
+        }
+
+        if (midiState[i] == 1 || i == heldNote)
+        {
+            g.setGradientFill(juce::ColourGradient::vertical(
+                keyColour, editor->themeColor(theme::ColorMap::accent_2a), kr));
             g.fillRect(kr);
         }
 
@@ -147,7 +154,7 @@ void ZoneLayoutKeyboard::mouseDown(const juce::MouseEvent &e)
 
             sendToSerialization(cmsg::NoteFromGUI({i, vy, true}));
             heldNote = i;
-            if (heldNote == display->mappingView.rootKey)
+            if (display->active && heldNote == display->mappingView.rootKey)
             {
                 moveRootKey = true;
                 display->mayBeAboutToMutate = true;

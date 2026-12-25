@@ -15,7 +15,9 @@ add_executable(scxt-test
 		mod_tooltip_tests.cpp
 		mod_tooltip_switch_tests.cpp
 		processor_int_change_tests.cpp
+		processor_role_remap_tests.cpp
 		vfx_temposync_tests.cpp
+		lifted_bus_fx_tests.cpp
 		generator_tests.cpp
 
 		ui_basics.cpp
@@ -38,6 +40,7 @@ add_executable(scxt-test
 		release_trigger_tests.cpp
 		glide_tests.cpp
 		legato_tests.cpp
+		auto_legato_tests.cpp
 		piano_mode_tests.cpp
 		sample_gated_tests.cpp
 		undo_tests.cpp
@@ -61,6 +64,7 @@ add_executable(scxt-test
 		unison_pan_tests.cpp
 		sample_pitch_shift_tests.cpp
 		sample_start_mod_tests.cpp
+		trigger_gate_target_tests.cpp
 		unknown_mod_endpoint_tests.cpp
 		group_eg_tests.cpp
 		output_gain_tests.cpp
@@ -83,6 +87,8 @@ add_executable(scxt-test
 		browser_db_tests.cpp
 		ram_usage_tests.cpp
 		group_settings_selection_tests.cpp
+		initial_midi_cc_tests.cpp
+		sample_sanitize_tests.cpp
 )
 
 target_compile_definitions(scxt-test PRIVATE

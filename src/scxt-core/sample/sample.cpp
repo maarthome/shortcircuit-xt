@@ -25,6 +25,7 @@
  * https://github.com/surge-synthesizer/shortcircuit-xt
  */
 
+#include <algorithm>
 #include <cstring>
 #include <sstream>
 #include "sst/basic-blocks/mechanics/endian-ops.h"
@@ -48,6 +49,15 @@ template <typename T> static T readUnalignedSampleValue(const void *p)
     return r;
 }
 
+template <typename T> static T readBigEndianSampleValue(const void *p)
+{
+    auto *src = (const unsigned char *)p;
+    unsigned char bytes[sizeof(T)];
+    for (size_t i = 0; i < sizeof(T); ++i)
+        bytes[i] = src[sizeof(T) - 1 - i];
+    return readUnalignedSampleValue<T>(bytes);
+}
+
 Sample::~Sample()
 {
     if (sampleData[0])
@@ -58,7 +68,9 @@ Sample::~Sample()
     delete[] meta.slice_end;
 }
 
-bool Sample::load(const fs::path &path)
+bool Sample::load(const fs::path &path) { return loadFile(path) && sanitizeMeta(); }
+
+bool Sample::loadFile(const fs::path &path)
 {
     resetErrorString();
     if (!fs::exists(path))
@@ -152,7 +164,8 @@ bool Sample::load(const fs::path &path)
             addError("Unable to parse Opus");
         }
     }
-    else if (extensionMatches(path, ".aif") || extensionMatches(path, ".aiff"))
+    else if (extensionMatches(path, ".aif") || extensionMatches(path, ".aiff") ||
+             extensionMatches(path, ".aifc"))
     {
         auto fmv = std::make_unique<infrastructure::FileMapView>(path);
         auto data = fmv->data();
@@ -327,6 +340,11 @@ bool Sample::loadFromGIG(const fs::path &p, gig::File *f, int sampleIndex)
 
 bool Sample::loadFromSCXTMonolith(const fs::path &path, RIFF::File *f, int sampleIndex)
 {
+    return loadFromSCXTMonolithData(path, f, sampleIndex) && sanitizeMeta();
+}
+
+bool Sample::loadFromSCXTMonolithData(const fs::path &path, RIFF::File *f, int sampleIndex)
+{
     mFileName = path;
     preset = -1;
     instrument = -1;
@@ -356,7 +374,8 @@ bool Sample::loadFromSCXTMonolith(const fs::path &path, RIFF::File *f, int sampl
             addError("Unable to parse embedded wav");
         return res;
     }
-    else if (extensionMatches(fnP, ".aif") || extensionMatches(fnP, ".aiff"))
+    else if (extensionMatches(fnP, ".aif") || extensionMatches(fnP, ".aiff") ||
+             extensionMatches(fnP, ".aifc"))
     {
         auto res = parse_aiff(dat.data.data(), dat.data.size());
         if (!res)
@@ -601,6 +620,30 @@ bool Sample::load_data_f64(int channel, void *data, unsigned int samplesize, uns
     return true;
 }
 
+bool Sample::load_data_f32BE(int channel, void *data, unsigned int samplesize, unsigned int stride)
+{
+    allocateF32(channel, samplesize);
+    float *sampledata = GetSamplePtrF32(channel);
+
+    for (int i = 0; i < samplesize; i++)
+    {
+        sampledata[i] = readBigEndianSampleValue<float>((char *)data + i * stride);
+    }
+    return true;
+}
+
+bool Sample::load_data_f64BE(int channel, void *data, unsigned int samplesize, unsigned int stride)
+{
+    allocateF32(channel, samplesize);
+    float *sampledata = GetSamplePtrF32(channel);
+
+    for (int i = 0; i < samplesize; i++)
+    {
+        sampledata[i] = (float)readBigEndianSampleValue<double>((char *)data + i * stride);
+    }
+    return true;
+}
+
 bool Sample::SetMeta(unsigned int Channels, unsigned int SampleRate, unsigned int SampleLength)
 {
     if (Channels > 2)
@@ -613,6 +656,70 @@ bool Sample::SetMeta(unsigned int Channels, unsigned int SampleRate, unsigned in
     sampleLengthPerChannel = SampleLength;
     sample_rate = SampleRate;
     InvSampleRate = 1.f / (float)SampleRate;
+
+    return true;
+}
+
+bool Sample::sanitizeMeta()
+{
+    uint64_t len = sampleLengthPerChannel;
+    if (len == 0)
+    {
+        addError("Sample has no audio frames");
+        return false;
+    }
+
+    if (meta.loop_present)
+    {
+        if (meta.loop_end > len)
+        {
+            SCLOG_IF(warnings, getDisplayName()
+                                   << " : loop end " << meta.loop_end << " is past the last of "
+                                   << len << " frames; clamped");
+            meta.loop_end = (unsigned int)len;
+        }
+        if (meta.loop_start >= meta.loop_end)
+        {
+            SCLOG_IF(warnings, getDisplayName() << " : loop start " << meta.loop_start
+                                                << " is not before loop end " << meta.loop_end
+                                                << "; loop ignored");
+            meta.loop_present = false;
+            meta.loop_start = 0;
+            meta.loop_end = (unsigned int)len;
+        }
+    }
+
+    for (int i = 0; i < meta.n_slices; ++i)
+    {
+        meta.slice_start[i] = std::clamp(meta.slice_start[i], 0, (int)len);
+        meta.slice_end[i] = std::clamp(meta.slice_end[i], 0, (int)len);
+    }
+
+    auto midi = [this](char &v, const char *what) {
+        if ((uint8_t)v > 127)
+        {
+            SCLOG_IF(warnings, getDisplayName() << " : " << what << " " << (int)(uint8_t)v
+                                                << " is above 127; clamped");
+            v = 127;
+        }
+    };
+    auto range = [this, &midi](char &lo, char &hi, const char *what) {
+        midi(lo, what);
+        midi(hi, what);
+        if (lo > hi)
+        {
+            SCLOG_IF(warnings, getDisplayName() << " : " << what << " range " << (int)lo << " to "
+                                                << (int)hi << " is upside down; swapped");
+            std::swap(lo, hi);
+        }
+    };
+
+    if (meta.rootkey_present)
+        midi(meta.key_root, "root key");
+    if (meta.key_present)
+        range(meta.key_low, meta.key_high, "key");
+    if (meta.vel_present)
+        range(meta.vel_low, meta.vel_high, "velocity");
 
     return true;
 }
@@ -727,7 +834,8 @@ Sample::SourceType Sample::sourceTypeFromPath(const fs::path &path)
         return SourceType::MP3_FILE;
     if (extensionMatches(path, ".opus"))
         return SourceType::OPUS_FILE;
-    if (extensionMatches(path, ".aif") || extensionMatches(path, ".aiff"))
+    if (extensionMatches(path, ".aif") || extensionMatches(path, ".aiff") ||
+        extensionMatches(path, ".aifc"))
         return SourceType::AIFF_FILE;
     if (extensionMatches(path, ".multisample"))
         return SourceType::MULTISAMPLE_FILE;

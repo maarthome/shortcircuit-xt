@@ -172,7 +172,7 @@ SelectionManager::transformSelectionActions(const std::vector<SelectActionConten
 
         std::vector<SelectActionContents> res;
         int idx{0};
-        for (const auto &zn : *g)
+        for ([[maybe_unused]] const auto &zn : *g)
         {
             auto rc = z;
             rc.forZone = true;
@@ -733,7 +733,6 @@ void SelectionManager::sendDisplayDataForZonesBasedOnLead(int p, int g, int z)
     configureAndSendZoneOrGroupModMatrixMetadata(p, g, z);
 
     // Update across selections here to see if the routing is consistent
-    auto rt = zp->outputInfo.procRouting;
     zp->outputInfo.procRoutingConsistent = acrossSelectionConsistency(true, PROC_ROUTING, 0);
     zp->outputInfo.busRoutingConsistent = acrossSelectionConsistency(true, OUTPUT_ROUTING, 0);
 
@@ -955,7 +954,7 @@ void SelectionManager::copyZoneOrGroupProcessorLeadToAll(bool forZone, int which
                         const auto &tz =
                             e.getPatch()->getPart(sz.part)->getGroup(sz.group)->getZone(sz.zone);
 
-                        tz->setProcessorType(which, ftype);
+                        tz->setProcessorType(which, ftype, true);
                         tz->processorStorage[which] = fz->processorStorage[which];
                         tz->setupProcessorControlDescriptions(which, ftype);
                     }
@@ -986,7 +985,7 @@ void SelectionManager::copyZoneOrGroupProcessorLeadToAll(bool forZone, int which
                     {
                         const auto &tg = e.getPatch()->getPart(sg.part)->getGroup(sg.group);
 
-                        tg->setProcessorType(which, ftype);
+                        tg->setProcessorType(which, ftype, true);
                         tg->processorStorage[which] = fz->processorStorage[which];
                         tg->setupProcessorControlDescriptions(which, ftype);
                     }
@@ -1079,7 +1078,6 @@ void SelectionManager::configureAndSendZoneOrGroupModMatrixMetadata(int p, int g
         serializationSendToClient(cms::s2c_update_group_matrix, grp->routingTable,
                                   *(engine.getMessageController()));
 
-        int idx{0};
         for (auto &r : grp->routingTable.routes)
         {
             r.extraPayload = std::nullopt;

@@ -47,8 +47,8 @@ namespace scxt::engine
 {
 
 Group::Group(sst::basic_blocks::dsp::RNG &engineRNG)
-    : id(GroupID::next()), name(id.to_string()), endpoints{nullptr},
-      modulation::shared::HasModulators<Group, egsPerGroup>(this, engineRNG), osDownFilter(6, true)
+    : modulation::shared::HasModulators<Group, egsPerGroup>(this, engineRNG), id(GroupID::next()),
+      name(id.to_string()), osDownFilter(6, true), endpoints{nullptr}
 {
 }
 
@@ -238,7 +238,7 @@ template <bool OS> void Group::processWithOS(scxt::engine::Engine &e)
 
     modMatrix.process();
 
-    auto oAZ = activeZones;
+    [[maybe_unused]] auto oAZ = activeZones;
     rescanWeakRefs = 0;
     inZoneWalk = true;
     for (int i = 0; i < activeZones; ++i)
@@ -284,7 +284,7 @@ template <bool OS> void Group::processWithOS(scxt::engine::Engine &e)
         sounding += activeZoneWeakRefs[i]->soundingVoiceCount;
     }
 
-    if (parked > 0 && (sounding == 0 || outputInfo.playMode != PlayMode::LEGATO))
+    if (parked > 0 && (sounding == 0 || !isLegatoLike(outputInfo.playMode)))
     {
         for (int i = 0; i < activeZones; ++i)
         {
@@ -634,6 +634,7 @@ void Group::onGroupMidiChannelSubscriptionChanged()
 
 void Group::onSampleRateChanged()
 {
+    mUILag.setRate(120, blockSize, sampleRate);
     if (getEngine())
     {
         setupOnUnstream(*getEngine());
@@ -777,6 +778,7 @@ void Group::attack()
     }
 
     resetLFOs();
+    resetRetriggerPriors();
     osDownFilter.reset();
     for (int i = 0; i < egsPerGroup; ++i)
     {
@@ -992,6 +994,10 @@ void Group::resetPolyAndPlaymode(engine::Engine &e)
         {
             features |= (uint64_t)Engine::voiceManager_t::MonoPlayModeFeatures::MONO_RETRIGGER;
         }
+        else if (outputInfo.playMode == Group::PlayMode::AUTO_LEGATO)
+        {
+            features |= (uint64_t)Engine::voiceManager_t::MonoPlayModeFeatures::MONO_AUTO_LEGATO;
+        }
         else
         {
             features |= (uint64_t)Engine::voiceManager_t::MonoPlayModeFeatures::MONO_LEGATO;
@@ -1057,28 +1063,6 @@ Group::GlideRateMode Group::fromStringGlideRateMode(const std::string &s)
     return p->second;
 }
 
-std::string Group::toStringGlideFrom(const GlideFrom &m)
-{
-    switch (m)
-    {
-    case GLIDE_FROM_GATED:
-        return "g";
-    case GLIDE_FROM_SOUNDING:
-        return "s";
-    }
-    return "g";
-}
-
-Group::GlideFrom Group::fromStringGlideFrom(const std::string &s)
-{
-    static auto inverse = makeEnumInverse<Group::GlideFrom, Group::toStringGlideFrom>(
-        Group::GlideFrom::GLIDE_FROM_GATED, Group::GlideFrom::GLIDE_FROM_SOUNDING);
-    auto p = inverse.find(s);
-    if (p == inverse.end())
-        return GLIDE_FROM_GATED;
-    return p->second;
-}
-
 std::string Group::toStringPlayMode(const PlayMode &m)
 {
     switch (m)
@@ -1091,6 +1075,8 @@ std::string Group::toStringPlayMode(const PlayMode &m)
         return "l";
     case PIANO:
         return "pn";
+    case AUTO_LEGATO:
+        return "al";
     }
     return "p";
 }
@@ -1098,7 +1084,7 @@ std::string Group::toStringPlayMode(const PlayMode &m)
 Group::PlayMode Group::fromStringPlayMode(const std::string &s)
 {
     static auto inverse = makeEnumInverse<Group::PlayMode, Group::toStringPlayMode>(
-        Group::PlayMode::POLY, Group::PlayMode::PIANO);
+        Group::PlayMode::POLY, Group::PlayMode::AUTO_LEGATO);
     auto p = inverse.find(s);
     if (p == inverse.end())
         return POLY;

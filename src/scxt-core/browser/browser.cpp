@@ -41,7 +41,7 @@ namespace scxt::browser
 {
 Browser::Browser(BrowserDB &db, const infrastructure::DefaultsProvider &dp, const fs::path &ud,
                  errorReporter_t er)
-    : browserDb(db), defaultsProvider(dp), userDirectory(ud), errorReporter(er)
+    : userDirectory(ud), defaultsProvider(dp), browserDb(db), errorReporter(er)
 {
     auto create = [&](const auto &l) -> fs::path {
         try
@@ -80,8 +80,8 @@ std::vector<Browser::indexedRootPath_t> Browser::getRootPathsForDeviceView() con
     return res;
 }
 
-const std::vector<std::string> Browser::LoadableFile::singleSample{".wav",  ".flac", ".mp3",
-                                                                   ".opus", ".aif",  ".aiff"};
+const std::vector<std::string> Browser::LoadableFile::singleSample{".wav", ".flac", ".mp3", ".opus",
+                                                                   ".aif", ".aiff", ".aifc"};
 
 const std::vector<std::string> Browser::LoadableFile::multiSample{".sf2", ".sfz", ".multisample",
                                                                   ".exs", ".gig", ".akp"};

@@ -35,6 +35,7 @@
 #include "messaging/messaging.h"
 #include "messaging/client/detail/message_helpers.h"
 #include "messaging/client/client_messages.h"
+#include "messaging/client/mixer_messages.h"
 #include "dsp/processor/processor_impl.h"
 #include "sst/voice-effects/generator/SinePlus.h"
 
@@ -201,4 +202,179 @@ TEST_CASE("An int edit mid-ramp remaps where the float was heading", "[uilag]")
     f.runBlocks(lagBlocks + 5);
     REQUIRE(f.zone->isActive());
     REQUIRE(ps.floatParams[SinePlus::fpOffsetA] == Approx(semis));
+}
+
+namespace
+{
+using BSS = scxt::engine::Bus::BusSendStorage;
+namespace cmsg = scxt::messaging::client;
+
+scxt::engine::Bus &partBus(LagFixture &f, int part = 0)
+{
+    return f.eng->getPatch()->busses.busByAddress(
+        (scxt::engine::BusAddress)(scxt::engine::PART_0 + part));
+}
+} // namespace
+
+TEST_CASE("A level edit on a sounding bus ramps to its target", "[uilag]")
+{
+    LagFixture f;
+    f.noteOn(60);
+    f.runBlocks(4);
+    auto &b = partBus(f);
+    REQUIRE(!b.wasSilent);
+
+    auto orig = b.busSendStorage.level;
+    const auto target = orig - 0.4f;
+    cmsg::applyBusSendValue(*f.eng, scxt::engine::PART_0, offsetof(BSS, level), target, false);
+    REQUIRE(b.busSendStorage.level == Approx(orig));
+
+    f.runBlocks(1);
+    REQUIRE(b.busSendStorage.level < orig);
+    REQUIRE(b.busSendStorage.level > target);
+
+    f.runBlocks(lagBlocks + 5);
+    REQUIRE(b.busSendStorage.level == Approx(target));
+}
+
+TEST_CASE("A send rising from zero turns sends on at once", "[uilag]")
+{
+    LagFixture f;
+    f.noteOn(60);
+    f.runBlocks(4);
+    auto &b = partBus(f);
+    REQUIRE(!b.busSendStorage.hasSends);
+
+    cmsg::applyBusSendValue(*f.eng, scxt::engine::PART_0, offsetof(BSS, sendLevels), 0.5f, true);
+    // the send still reads zero, but the routing has to be on for it to ramp up audibly
+    REQUIRE(b.busSendStorage.hasSends);
+    REQUIRE(b.busSendStorage.sendLevels[0] == 0.f);
+
+    f.runBlocks(lagBlocks + 5);
+    REQUIRE(b.busSendStorage.sendLevels[0] == Approx(0.5f));
+}
+
+TEST_CASE("A level edit on an unused bus lands at once", "[uilag]")
+{
+    LagFixture f;
+    auto &b = partBus(f, 3);
+    REQUIRE(!f.eng->getPatch()->busses.busUsed[scxt::engine::PART_0 + 3]);
+
+    cmsg::applyBusSendValue(*f.eng, scxt::engine::PART_0 + 3, offsetof(BSS, pan), 0.3f, false);
+    REQUIRE(b.busSendStorage.pan == Approx(0.3f));
+}
+
+TEST_CASE("Preparing to stream lands a bus ramp", "[uilag]")
+{
+    LagFixture f;
+    f.noteOn(60);
+    f.runBlocks(4);
+    auto &b = partBus(f);
+
+    cmsg::applyBusSendValue(*f.eng, scxt::engine::PART_0, offsetof(BSS, pan), -0.6f, false);
+    f.runBlocks(1);
+    REQUIRE(b.busSendStorage.pan > -0.6f);
+
+    f.eng->prepareToStream();
+    REQUIRE(b.busSendStorage.pan == Approx(-0.6f));
+}
+
+TEST_CASE("A float fx param on a sounding part ramps to its target", "[uilag]")
+{
+    LagFixture f;
+    auto &part = *f.eng->getPatch()->getPart(0);
+    part.setBusEffectType(*f.eng, 0, scxt::engine::AvailableBusEffects::reverb1);
+    REQUIRE(part.partEffects[0]->paramRamps[0]);
+
+    f.noteOn(60);
+    f.runBlocks(4);
+    REQUIRE(part.isActive());
+
+    auto &p0 = part.partEffectStorage[0].params[0];
+    auto orig = p0;
+    const auto target = orig + 0.5f;
+    cmsg::applyBusEffectParam(*f.eng, -1, 0, 0, 0, target);
+    REQUIRE(p0 == Approx(orig));
+
+    f.runBlocks(1);
+    REQUIRE(p0 > orig);
+    REQUIRE(p0 < target);
+
+    f.runBlocks(lagBlocks + 5);
+    REQUIRE(p0 == Approx(target));
+}
+
+TEST_CASE("An int fx param lands at once even while sounding", "[uilag]")
+{
+    LagFixture f;
+    auto &part = *f.eng->getPatch()->getPart(0);
+    part.setBusEffectType(*f.eng, 0, scxt::engine::AvailableBusEffects::reverb1);
+    // reverb1 shape
+    REQUIRE(!part.partEffects[0]->paramRamps[1]);
+
+    f.noteOn(60);
+    f.runBlocks(4);
+    cmsg::applyBusEffectParam(*f.eng, -1, 0, 0, 1, 2.f);
+    REQUIRE(part.partEffectStorage[0].params[1] == 2.f);
+}
+
+TEST_CASE("A float fx param on a sounding bus ramps to its target", "[uilag]")
+{
+    LagFixture f;
+    auto &b = partBus(f);
+    b.setBusEffectType(*f.eng, 0, scxt::engine::AvailableBusEffects::reverb1);
+
+    f.noteOn(60);
+    f.runBlocks(4);
+    REQUIRE(!b.wasSilent);
+
+    auto &p0 = b.busEffectStorage[0].params[0];
+    auto orig = p0;
+    const auto target = orig + 0.5f;
+    cmsg::applyBusEffectParam(*f.eng, scxt::engine::PART_0, -1, 0, 0, target);
+    f.runBlocks(1);
+    REQUIRE(p0 > orig);
+    REQUIRE(p0 < target);
+
+    f.runBlocks(lagBlocks + 5);
+    REQUIRE(p0 == Approx(target));
+}
+
+TEST_CASE("Retyping an fx slot mid-ramp leaves the new defaults alone", "[uilag]")
+{
+    LagFixture f;
+    auto &part = *f.eng->getPatch()->getPart(0);
+    part.setBusEffectType(*f.eng, 0, scxt::engine::AvailableBusEffects::reverb1);
+    f.noteOn(60);
+    f.runBlocks(4);
+
+    cmsg::applyBusEffectParam(*f.eng, -1, 0, 0, 0, part.partEffectStorage[0].params[0] + 0.5f);
+    f.runBlocks(1);
+
+    part.setBusEffectType(*f.eng, 0, scxt::engine::AvailableBusEffects::delay);
+    auto fresh = part.partEffectStorage[0].params[0];
+    f.runBlocks(lagBlocks + 5);
+    REQUIRE(part.partEffectStorage[0].params[0] == fresh);
+}
+
+TEST_CASE("A group EG edit on a sounding group ramps at the zone rate", "[uilag]")
+{
+    LagFixture f;
+    auto *group = f.eng->getPatch()->getPart(0)->getGroup(0).get();
+    f.noteOn(60);
+    f.runBlocks(4);
+    REQUIRE(group->isActive());
+
+    auto &eg = group->gegStorage[0];
+    const auto target = eg.s - 0.5f;
+    det::pokeGroupMemberValue<float>(
+        group, eg, offsetof(scxt::modulation::modulators::AdsrStorage, s), target);
+
+    // the default rate would have landed by now; 120Hz has not
+    f.runBlocks(lagBlocks - 2);
+    REQUIRE(group->isActive());
+    REQUIRE(eg.s > target);
+
+    f.runBlocks(4);
+    REQUIRE(eg.s == Approx(target));
 }

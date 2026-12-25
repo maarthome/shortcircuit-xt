@@ -98,6 +98,12 @@ SourcePolarity routePolarity(const sourcePolarityVector_t &pv, const R &route, b
     return routePolarity(polarityOf(pv, *route.source), via, route.curve, multiplicative);
 }
 
+// streamed, so never change these values
+static constexpr uint32_t zoneProcessorGid{'proc'};
+static constexpr uint32_t groupProcessorGid{'gprc'};
+
+constexpr uint32_t processorFloatParamTid(uint32_t idx) { return 'fp  ' + (idx + '0' - ' '); }
+
 struct TargetIdentifier
 {
     uint32_t gid{0}; // this has to be unique and streaming stable
@@ -109,10 +115,9 @@ struct TargetIdentifier
         return gid == other.gid && tid == other.tid && index == other.index;
     }
 
-    bool isProcessorTarget(size_t procNum) const
-    {
-        return (gid == 'proc' || gid == 'gprc') && index == procNum;
-    }
+    bool isProcessorGid() const { return gid == zoneProcessorGid || gid == groupProcessorGid; }
+
+    bool isProcessorTarget(size_t procNum) const { return isProcessorGid() && index == procNum; }
 
     int whichProcessorFPTarget(size_t procNum) const
     {
@@ -130,8 +135,14 @@ struct TargetIdentifier
 
     void setProcessorTargetTo(size_t t)
     {
-        assert(gid == 'proc' || gid == 'gprc');
+        assert(isProcessorGid());
         index = t;
+    }
+
+    void setProcessorFPTargetTo(int fpIdx)
+    {
+        assert(isProcessorGid());
+        tid = processorFloatParamTid((uint32_t)fpIdx);
     }
 };
 
@@ -250,8 +261,8 @@ template <typename TG, uint32_t gn> struct LFOTargetEndpointData
     struct Curve
     {
         Curve(uint32_t p)
-            : deformT{gn, 'cdfn', p}, angleT{gn, 'cang', p}, attackT{gn, 'catk', p},
-              delayT{gn, 'cdel', p}, releaseT{gn, 'crel', p}
+            : deformT{gn, 'cdfn', p}, angleT{gn, 'cang', p}, delayT{gn, 'cdel', p},
+              attackT{gn, 'catk', p}, releaseT{gn, 'crel', p}
         {
         }
         TG deformT, angleT, delayT, attackT, releaseT;
@@ -309,7 +320,7 @@ template <typename TG, uint32_t gn> struct ProcessorTargetEndpointData
     // so we can get to it without an instance
     static constexpr TG floatParam(uint32_t par, uint32_t idx)
     {
-        return TG{gn, 'fp  ' + (uint32_t)(idx + '0' - ' '), par};
+        return TG{gn, processorFloatParamTid(idx), par};
     }
 
     ProcessorTargetEndpointData(uint32_t p)
@@ -317,7 +328,7 @@ template <typename TG, uint32_t gn> struct ProcessorTargetEndpointData
     {
         for (int i = 0; i < scxt::maxProcessorFloatParams; ++i)
         {
-            fpT[i] = TG{gn, 'fp  ' + (uint32_t)(i + '0' - ' '), index};
+            fpT[i] = TG{gn, processorFloatParamTid((uint32_t)i), index};
             assert(fpT[i] == floatParam(index, i));
         }
     }
@@ -334,6 +345,9 @@ template <typename TG, uint32_t gn> struct ProcessorTargetEndpointData
             fp[i] = *floatP[i];
     }
 };
+
+// trigger and gate routes read their depth here; the matrix only ever reads it
+inline float depthIndependentUnitDepth{1.f};
 
 template <typename Matrix, typename P>
 void bindEl(Matrix &m, const P &payload, typename Matrix::TR::TargetIdentifier &tg,
@@ -401,6 +415,7 @@ void bindEl(Matrix &m, const P &payload, typename Matrix::TR::TargetIdentifier &
                               ? *providedMetadata
                               : datamodel::describeValue(payload, baseValue, /*realtime*/ true);
         bool nonAdditive = tmd.hasSupportsMultiplicativeModulation();
+        bool depthIndependent = datamodel::isDepthIndependent(tmd);
 
         auto pt = m.getTargetValuePointer(tg);
         for (auto &r : m.routingValuePointers)
@@ -410,6 +425,8 @@ void bindEl(Matrix &m, const P &payload, typename Matrix::TR::TargetIdentifier &
                 r.depthScale = tmd.maxVal - tmd.minVal;
                 r.maxVal = tmd.maxVal;
                 r.minVal = tmd.minVal;
+                if (depthIndependent)
+                    r.depth = &depthIndependentUnitDepth;
                 if (!nonAdditive)
                 {
 #if BUILD_IS_DEBUG
@@ -432,7 +449,8 @@ void bindEl(Matrix &m, const P &payload, typename Matrix::TR::TargetIdentifier &
 
 // Persistent metadata for the (always percent) retrigger targets, so baseBind doesn't construct
 // a pmd on the audio thread. inline const -> built once at static-init, off the realtime thread.
-inline const datamodel::pmd retriggerMetadata = datamodel::pmd().withName("Retrigger").asPercent();
+inline const datamodel::pmd retriggerMetadata =
+    datamodel::withIsTrigger(datamodel::pmd().withName("Retrigger").asPercent());
 
 template <typename TG, uint32_t gn>
 template <typename M, typename EG>

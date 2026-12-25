@@ -39,7 +39,7 @@ namespace scxt::voice
 {
 
 Voice::Voice(engine::Engine *e, engine::Zone *z)
-    : scxt::modulation::shared::HasModulators<Voice, egsPerZone>(this, e->rng), engine(e), zone(z),
+    : scxt::modulation::shared::HasModulators<Voice, egsPerZone>(this, e->rng), zone(z), engine(e),
       sampleIndex(zone->sampleIndex), halfRate(6, true), endpoints(nullptr) // see comment
 {
     assert(zone);
@@ -89,6 +89,11 @@ void Voice::setSampleIndex(int8_t idx)
 
 void Voice::cleanupVoice()
 {
+    if (auto *g = zone->parentGroup)
+    {
+        g->lastEndedTunedKey = currentTunedKey();
+        g->hasLastEndedTunedKey = true;
+    }
     zone->removeVoice(this);
     zone = nullptr;
     isVoiceAssigned = false;
@@ -133,6 +138,9 @@ void Voice::voiceStarted()
 
     startBeat = engine->transport.timeInBeats;
     updateTransportPhasors();
+    resetRetriggerPriors();
+    lastRestartSampleTrigger = 1.f;
+    lastRestartLoopTrigger = 1.f;
 
     // endpoints and modMatrix are popped in by Engine::initiateVoice before the voice runs.
     assert(endpoints);
@@ -469,7 +477,16 @@ template <bool OS> bool Voice::processWithOS()
     // TODO and probably just want to process the envelopes here
     modMatrix->process();
 
-    bool samplePlaying = *endpoints->sampleTarget.playSampleP > 0.1;
+    bool samplePlaying = datamodel::gateOpen(*endpoints->sampleTarget.playSampleP);
+
+    auto rsv = *endpoints->sampleTarget.restartSampleP;
+    auto rlv = *endpoints->sampleTarget.restartLoopP;
+    if (datamodel::triggerFires(lastRestartSampleTrigger, rsv))
+        restartSample();
+    else if (datamodel::triggerFires(lastRestartLoopTrigger, rlv))
+        restartLoop();
+    lastRestartSampleTrigger = rsv;
+    lastRestartLoopTrigger = rlv;
 
     if (firstSamplePlayback && samplePlaying)
     {
@@ -494,7 +511,8 @@ template <bool OS> bool Voice::processWithOS()
                         (int64_t)(*endpoints->sampleTarget.startPosP * s->sampleLengthPerChannel);
                     auto lo = (int64_t)GD[currGen].playbackLowerBound;
                     auto hi = (int64_t)GD[currGen].playbackUpperBound;
-                    auto last = (int64_t)s->sampleLengthPerChannel - 1;
+                    // lo can sit at the very end, past the last frame
+                    auto last = std::max((int64_t)s->sampleLengthPerChannel - 1, lo);
                     GD[currGen].samplePos =
                         (int32_t)(variantData.playReverse
                                       ? std::clamp(hi - offset, lo, last)
@@ -548,7 +566,7 @@ template <bool OS> bool Voice::processWithOS()
                 auto gidx = idx - firstIndex;
                 if (isGeneratorRunning[gidx])
                 {
-                    auto &s = zone->samplePointers[idx];
+                    [[maybe_unused]] auto &s = zone->samplePointers[idx];
                     assert(s);
 
                     if (gidx == 0)
@@ -588,13 +606,11 @@ template <bool OS> bool Voice::processWithOS()
 
                     if (GD[gidx].isInLoop)
                     {
-                        currentLoopPercentageF =
-                            1.0 * (GD[gidx].samplePos - GD[gidx].loopLowerBound) /
-                            (GD[gidx].loopUpperBound - GD[gidx].loopLowerBound);
+                        currentLoopPercentageF = (GD[gidx].samplePos - GD[gidx].loopLowerBound) *
+                                                 GD[gidx].loopInvertedBounds;
                     }
-                    currentSamplePercentageF =
-                        1.0 * (GD[gidx].samplePos - GD[gidx].playbackLowerBound) /
-                        (GD[gidx].playbackUpperBound - GD[gidx].playbackLowerBound);
+                    currentSamplePercentageF = (GD[gidx].samplePos - GD[gidx].playbackLowerBound) *
+                                               GD[gidx].playbackInvertedBounds;
 
                     isGeneratorRunning[gidx] = !GD[gidx].isFinished;
                     isAnyGeneratorRunning = isAnyGeneratorRunning || isGeneratorRunning[gidx];
@@ -628,8 +644,6 @@ template <bool OS> bool Voice::processWithOS()
         fpitch -= 69;
         memset(output, 0, sizeof(output));
     }
-
-    float tempbuf alignas(16)[2][BLOCK_SIZE << 1], postfader_buf alignas(16)[2][BLOCK_SIZE << 1];
 
     /*
      * Alright so time to document the logic. Remember all processors are required to do
@@ -952,7 +966,7 @@ template <bool OS> bool Voice::processWithOS()
     {
         isVoicePlaying = true;
     }
-    else if (zone->parentGroup->outputInfo.playMode == engine::Group::PlayMode::LEGATO &&
+    else if (engine::Group::isLegatoLike(zone->parentGroup->outputInfo.playMode) &&
              terminationSequence < 0)
     {
         /*
@@ -1034,7 +1048,7 @@ void Voice::initializeGenerator()
 
     for (auto i = firstIndex; i < lastIndex; ++i)
     {
-        if (zone->samplePointers[i]->isMissingPlaceholder)
+        if (!zone->samplePointers[i] || zone->samplePointers[i]->isMissingPlaceholder)
         {
             return;
         }
@@ -1080,22 +1094,19 @@ void Voice::initializeGenerator()
         }
         GDIO[currGen].waveSize = s->sampleLengthPerChannel;
 
-        GD[currGen].samplePos = variantData.startSample;
+        // a stored marker can lie past the data (bad file chunk, shorter replacement sample)
+        auto last = (int64_t)s->sampleLengthPerChannel;
+        auto pos = [last](int64_t v) { return (int32_t)std::clamp(v, (int64_t)0, last); };
+        dsp::setGeneratorBounds(GD[currGen], pos(variantData.startSample),
+                                pos(variantData.endSample), pos(variantData.startLoop),
+                                pos(variantData.endLoop), loopActive);
+
+        GD[currGen].samplePos = GD[currGen].playbackLowerBound;
         GD[currGen].sampleSubPos = 0;
-        GD[currGen].loopLowerBound = variantData.startSample;
-        GD[currGen].loopUpperBound = variantData.endSample;
         GD[currGen].loopFade = variantData.loopFade;
         GD[currGen].loopCurve = variantData.loopCurve;
-        GD[currGen].playbackLowerBound = variantData.startSample;
-        GD[currGen].playbackUpperBound = variantData.endSample;
         GD[currGen].loopDirection = 1;
         GD[currGen].isFinished = false;
-
-        if (loopActive)
-        {
-            GD[currGen].loopLowerBound = variantData.startLoop;
-            GD[currGen].loopUpperBound = variantData.endLoop;
-        }
 
         if (variantData.playReverse)
         {
@@ -1154,6 +1165,42 @@ void Voice::initializeGenerator()
      */
     for (int i = 0; i < numGeneratorsActive; ++i)
         GD[i].blockSize = blockSize * (useOversampling ? 2 : 1);
+}
+
+void Voice::restartSample()
+{
+    for (int i = 0; i < numGeneratorsActive; ++i)
+    {
+        if (!Generator[i])
+            continue;
+        auto &gd = GD[i];
+        gd.loopDirection = gd.directionAtOutset;
+        gd.samplePos = gd.loopDirection < 0 ? gd.playbackUpperBound : gd.playbackLowerBound;
+        gd.sampleSubPos = 0;
+        gd.isFinished = false;
+        gd.loopCount = -1;
+        gd.isInLoop = false;
+        gd.hasLooped = false;
+        gd.positionWithinLoop = 0;
+        isGeneratorRunning[i] = true;
+        isAnyGeneratorRunning = true;
+    }
+    // the start position mod applies again on the next playing block
+    firstSamplePlayback = true;
+}
+
+void Voice::restartLoop()
+{
+    for (int i = 0; i < numGeneratorsActive; ++i)
+    {
+        auto &gd = GD[i];
+        if (!Generator[i] || !generatorLoopFlags[i].active || !gd.isInLoop || gd.isFinished)
+            continue;
+        gd.loopDirection = gd.directionAtOutset;
+        gd.samplePos = gd.loopDirection < 0 ? gd.loopUpperBound : gd.loopLowerBound;
+        gd.sampleSubPos = 0;
+        gd.positionWithinLoop = 0;
+    }
 }
 
 void Voice::refreshGeneratorBounds()
@@ -1386,8 +1433,8 @@ void Voice::initializeProcessors()
 
 void Voice::updateTransportPhasors()
 {
-    auto bt = engine->transport.timeInBeats - startBeat;
 #if 0
+    auto bt = engine->transport.timeInBeats - startBeat;
     float mul = 1 << ((numTransportPhasors - 1) / 2);
     for (int i = 0; i < numTransportPhasors; ++i)
     {

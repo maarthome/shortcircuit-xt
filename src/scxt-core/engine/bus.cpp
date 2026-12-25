@@ -85,25 +85,34 @@ std::string getBusAddressLabel(BusAddress rt, const std::string &defaultName, bo
 void Bus::setBusEffectType(Engine &e, int idx, scxt::engine::AvailableBusEffects t)
 {
     assert(idx >= 0 && idx < maxEffectsPerBus);
+    mUILag.instantlySnap();
     busEffects[idx] = createEffect(t, &e, &busEffectStorage[idx]);
     if (busEffects[idx])
+    {
         busEffects[idx]->init(true);
+        busEffects[idx]->cacheParamRamps();
+    }
 }
 
 void Bus::initializeAfterUnstream(Engine &e)
 {
+    mUILag.instantlySnap();
     for (int idx = 0; idx < maxEffectsPerBus; ++idx)
     {
         busEffects[idx] = createEffect(busEffectStorage[idx].type, &e, &busEffectStorage[idx]);
         if (busEffects[idx])
         {
             busEffects[idx]->init(false);
+            busEffects[idx]->cacheParamRamps();
             sendBusEffectInfoToClient(e, idx);
         }
     }
 }
 void Bus::process()
 {
+    // ahead of the silent return so a ramp never stalls
+    mUILag.process();
+
     if (inRingout)
     {
         int idx{0};
@@ -111,7 +120,7 @@ void Bus::process()
         {
             if (fx && busEffectStorage[idx].isActive)
             {
-                silenceMaxSelf += fx->silentSamplesLength();
+                silenceMaxSelf += fx->getSilentSamplesLength();
             }
             idx++;
         }
@@ -156,7 +165,7 @@ void Bus::process()
         if (fx && busEffectStorage[idx].isActive)
         {
             fx->process(output[0], output[1]);
-            silenceMaxSelf += fx->silentSamplesLength();
+            silenceMaxSelf += fx->getSilentSamplesLength();
         }
         idx++;
     }
@@ -250,6 +259,7 @@ void Bus::sendBusEffectInfoToClient(const scxt::engine::Engine &e, int slot)
     int saz{0};
     if (busEffects[slot])
     {
+        busEffects[slot]->refreshMetadata();
         for (int i = 0; i < busEffects[slot]->numParams(); ++i)
         {
             pmds[i] = busEffects[slot]->paramAt(i);
@@ -276,6 +286,7 @@ void Bus::sendBusSendStorageToClient(const scxt::engine::Engine &e)
 
 void Bus::onSampleRateChanged()
 {
+    mUILag.setRate(120, blockSize, sampleRate);
     for (auto &fx : busEffects)
     {
         if (fx)
